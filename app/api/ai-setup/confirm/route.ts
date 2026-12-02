@@ -1,4 +1,4 @@
-import { createClient as createSupabaseBrowserClient } from "@supabase/supabase-js";
+import { createClient as createSupabaseClient } from "@supabase/supabase-js";
 import { NextResponse } from "next/server";
 
 interface SubjectInput {
@@ -14,10 +14,15 @@ interface ConfirmBody {
   teacherId: string;
 }
 
-function createServiceClient() {
-  return createSupabaseBrowserClient(
+function createAuthenticatedClient(accessToken: string) {
+  return createSupabaseClient(
     process.env.NEXT_PUBLIC_SUPABASE_URL!,
     process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!,
+    {
+      global: {
+        headers: { Authorization: `Bearer ${accessToken}` },
+      },
+    },
   );
 }
 
@@ -75,7 +80,31 @@ export async function POST(request: Request) {
   }
 
   const { subjects, teacherId } = body;
-  const supabase = createServiceClient();
+  const accessToken = request.headers
+    .get("authorization")
+    ?.replace(/^Bearer\s+/i, "");
+  if (!accessToken) {
+    return NextResponse.json(
+      { success: false, error: "Please sign in before saving your classes." },
+      { status: 401 },
+    );
+  }
+
+  const supabase = createAuthenticatedClient(accessToken);
+  const { data: authData, error: authError } =
+    await supabase.auth.getUser(accessToken);
+  if (authError || !authData.user) {
+    return NextResponse.json(
+      { success: false, error: "Your session has expired. Please sign in again." },
+      { status: 401 },
+    );
+  }
+  if (authData.user.id !== teacherId) {
+    return NextResponse.json(
+      { success: false, error: "You can only save classes to your own planner." },
+      { status: 403 },
+    );
+  }
 
   const subjectsTeacherId = teacherId && teacherId.length > 0 ? teacherId : null;
 
