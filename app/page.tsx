@@ -5,9 +5,12 @@ import { useRouter } from "next/navigation";
 import {
   AlertCircle,
   ArrowUpRight,
+  ChevronDown,
+  ChevronUp,
   LoaderCircle,
   Plus,
   Sparkles,
+  Trash2,
   Users,
   X,
 } from "lucide-react";
@@ -32,7 +35,7 @@ interface SubjectDraft {
 interface ClassRow {
   id: string;
   name: string;
-  students: { id: string }[];
+  students: { id: string; full_name: string }[];
 }
 
 interface FormRow {
@@ -64,6 +67,13 @@ export default function Home() {
   const supabase = useMemo(() => createClient(), []);
   const [teacherId, setTeacherId] = useState<string | null>(null);
   const [subjects, setSubjects] = useState<SubjectRow[]>([]);
+  const [expandedClassIds, setExpandedClassIds] = useState<Set<string>>(
+    () => new Set(),
+  );
+  const [studentInputs, setStudentInputs] = useState<Record<string, string>>({});
+  const [studentErrors, setStudentErrors] = useState<Record<string, string>>({});
+  const [savingClassId, setSavingClassId] = useState<string | null>(null);
+  const [deletingStudentId, setDeletingStudentId] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [fetchError, setFetchError] = useState("");
   const [drawerOpen, setDrawerOpen] = useState(false);
@@ -77,7 +87,9 @@ export default function Home() {
     setFetchError("");
     const { data, error } = await supabase
       .from("subjects")
-      .select("id, name, forms(id, name, classes(id, name, students(id)))")
+      .select(
+        "id, name, forms(id, name, classes(id, name, students(id, full_name)))",
+      )
       .eq("teacher_id", id)
       .order("name");
 
@@ -89,6 +101,136 @@ export default function Home() {
 
     setSubjects((data ?? []) as SubjectRow[]);
   }, [supabase]);
+
+  function toggleClass(classId: string) {
+    setExpandedClassIds((current) => {
+      const next = new Set(current);
+      if (next.has(classId)) next.delete(classId);
+      else next.add(classId);
+      return next;
+    });
+  }
+
+  async function addStudent(classId: string) {
+    const fullName = studentInputs[classId]?.trim() ?? "";
+    if (!fullName) {
+      setStudentErrors((current) => ({
+        ...current,
+        [classId]: "Please enter the student’s name.",
+      }));
+      return;
+    }
+
+    setSavingClassId(classId);
+    setStudentErrors((current) => ({ ...current, [classId]: "" }));
+    try {
+      const { data, error } = await supabase
+        .from("students")
+        .insert({ class_id: classId, full_name: fullName })
+        .select("id, full_name")
+        .single();
+
+      if (error) {
+        setStudentErrors((current) => ({
+          ...current,
+          [classId]: `We couldn’t add this student: ${error.message}`,
+        }));
+        return;
+      }
+
+      setSubjects((current) =>
+        current.map((subject) => ({
+          ...subject,
+          forms: subject.forms.map((form) => ({
+            ...form,
+            classes: form.classes.map((cls) =>
+              cls.id === classId
+                ? { ...cls, students: [...cls.students, data] }
+                : cls,
+            ),
+          })),
+        })),
+      );
+      setStudentInputs((current) => ({ ...current, [classId]: "" }));
+    } catch (error) {
+      setStudentErrors((current) => ({
+        ...current,
+        [classId]:
+          error instanceof Error
+            ? `We couldn’t add this student: ${error.message}`
+            : "We couldn’t add this student. Please try again.",
+      }));
+    } finally {
+      setSavingClassId(null);
+    }
+  }
+
+  async function deleteStudent(
+    classId: string,
+    student: ClassRow["students"][number],
+    className: string,
+  ) {
+    const confirmed = window.confirm(
+      `Remove ${student.full_name} from ${className}? This will delete the student record.`,
+    );
+    if (!confirmed) return;
+
+    setDeletingStudentId(student.id);
+    setStudentErrors((current) => ({ ...current, [classId]: "" }));
+    try {
+      const { data, error } = await supabase
+        .from("students")
+        .delete()
+        .eq("id", student.id)
+        .eq("class_id", classId)
+        .select("id")
+        .maybeSingle();
+
+      if (error) {
+        setStudentErrors((current) => ({
+          ...current,
+          [classId]: `We couldn’t remove this student: ${error.message}`,
+        }));
+        return;
+      }
+      if (!data) {
+        setStudentErrors((current) => ({
+          ...current,
+          [classId]: "This student wasn’t removed. Please refresh and try again.",
+        }));
+        return;
+      }
+
+      setSubjects((current) =>
+        current.map((subject) => ({
+          ...subject,
+          forms: subject.forms.map((form) => ({
+            ...form,
+            classes: form.classes.map((cls) =>
+              cls.id === classId
+                ? {
+                    ...cls,
+                    students: cls.students.filter(
+                      (item) => item.id !== student.id,
+                    ),
+                  }
+                : cls,
+            ),
+          })),
+        })),
+      );
+    } catch (error) {
+      setStudentErrors((current) => ({
+        ...current,
+        [classId]:
+          error instanceof Error
+            ? `We couldn’t remove this student: ${error.message}`
+            : "We couldn’t remove this student. Please try again.",
+      }));
+    } finally {
+      setDeletingStudentId(null);
+    }
+  }
 
   useEffect(() => {
     let active = true;
@@ -359,25 +501,159 @@ export default function Home() {
                         {form.name}
                       </h4>
                       <div className="grid gap-3 sm:grid-cols-2">
-                        {form.classes.map((cls) => (
-                          <div
-                            key={cls.id}
-                            className="rounded-xl border border-stone-200 bg-stone-50/70 p-4"
-                          >
-                            <div className="flex items-center justify-between gap-3">
-                              <h5 className="font-semibold text-stone-900">
-                                {cls.name}
-                              </h5>
-                              <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-white px-2.5 py-1 text-xs font-medium text-stone-600 ring-1 ring-stone-200">
-                                <Users
-                                  className="h-3.5 w-3.5 text-emerald-600"
-                                  aria-hidden="true"
-                                />
-                                {cls.students.length} students
-                              </span>
-                            </div>
-                          </div>
-                        ))}
+                        {form.classes.map((cls) => {
+                          const isExpanded = expandedClassIds.has(cls.id);
+                          const isSaving = savingClassId === cls.id;
+
+                          return (
+                            <PlannerCard
+                              key={cls.id}
+                              className="overflow-hidden"
+                            >
+                              <button
+                                type="button"
+                                aria-expanded={isExpanded}
+                                aria-controls={`roster-${cls.id}`}
+                                onClick={() => toggleClass(cls.id)}
+                                className="flex min-h-16 w-full items-center justify-between gap-3 px-4 py-3 text-left transition hover:bg-teal-50/60 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-teal-700"
+                              >
+                                <span className="min-w-0">
+                                  <span className="block truncate font-semibold text-stone-900">
+                                    {cls.name}
+                                  </span>
+                                  <span className="mt-1 inline-flex items-center gap-1.5 text-xs font-medium text-stone-600">
+                                    <Users
+                                      className="h-3.5 w-3.5 text-emerald-600"
+                                      aria-hidden="true"
+                                    />
+                                    {cls.students.length} students
+                                  </span>
+                                </span>
+                                {isExpanded ? (
+                                  <ChevronUp
+                                    className="h-5 w-5 shrink-0 text-teal-700"
+                                    aria-hidden="true"
+                                  />
+                                ) : (
+                                  <ChevronDown
+                                    className="h-5 w-5 shrink-0 text-stone-500"
+                                    aria-hidden="true"
+                                  />
+                                )}
+                              </button>
+
+                              {isExpanded && (
+                                <div
+                                  id={`roster-${cls.id}`}
+                                  className="border-t border-stone-100 bg-[#FAF9F6] px-4 py-4"
+                                >
+                                  <p className="mb-2 text-xs font-semibold uppercase tracking-wide text-stone-500">
+                                    Student roster
+                                  </p>
+                                  {cls.students.length > 0 ? (
+                                    <ul className="divide-y divide-stone-200 rounded-xl border border-stone-200 bg-white">
+                                      {cls.students.map((student) => (
+                                        <li
+                                          key={student.id}
+                                          className="flex min-h-12 items-center justify-between gap-3 px-3 py-1.5"
+                                        >
+                                          <span className="min-w-0 truncate text-sm font-medium text-stone-800">
+                                            {student.full_name}
+                                          </span>
+                                          <button
+                                            type="button"
+                                            aria-label={`Remove ${student.full_name}`}
+                                            title={`Remove ${student.full_name}`}
+                                            disabled={
+                                              deletingStudentId === student.id
+                                            }
+                                            onClick={() =>
+                                              void deleteStudent(
+                                                cls.id,
+                                                student,
+                                                cls.name,
+                                              )
+                                            }
+                                            className="flex h-11 w-11 shrink-0 items-center justify-center rounded-lg text-stone-500 transition hover:bg-rose-50 hover:text-rose-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-teal-700 disabled:cursor-wait disabled:opacity-50"
+                                          >
+                                            {deletingStudentId === student.id ? (
+                                              <LoaderCircle
+                                                className="h-4 w-4 animate-spin"
+                                                aria-hidden="true"
+                                              />
+                                            ) : (
+                                              <Trash2
+                                                className="h-4 w-4"
+                                                aria-hidden="true"
+                                              />
+                                            )}
+                                          </button>
+                                        </li>
+                                      ))}
+                                    </ul>
+                                  ) : (
+                                    <p className="rounded-xl border border-dashed border-stone-300 bg-white px-3 py-4 text-sm text-stone-500">
+                                      No students yet. Add the first student below.
+                                    </p>
+                                  )}
+
+                                  <form
+                                    className="mt-3 flex flex-col gap-2 sm:flex-row"
+                                    onSubmit={(event) => {
+                                      event.preventDefault();
+                                      void addStudent(cls.id);
+                                    }}
+                                  >
+                                    <input
+                                      type="text"
+                                      value={studentInputs[cls.id] ?? ""}
+                                      onChange={(event) => {
+                                        setStudentInputs((current) => ({
+                                          ...current,
+                                          [cls.id]: event.target.value,
+                                        }));
+                                        setStudentErrors((current) => ({
+                                          ...current,
+                                          [cls.id]: "",
+                                        }));
+                                      }}
+                                      aria-label={`New student name for ${cls.name}`}
+                                      placeholder="Student’s full name"
+                                      maxLength={200}
+                                      className="min-h-12 min-w-0 flex-1 rounded-xl border border-stone-300 bg-white px-3 text-sm text-stone-800 outline-none placeholder:text-stone-400 focus:border-teal-600 focus:ring-2 focus:ring-teal-100"
+                                    />
+                                    <button
+                                      type="submit"
+                                      disabled={isSaving}
+                                      className="inline-flex min-h-12 items-center justify-center gap-2 rounded-xl bg-teal-700 px-4 py-3 text-sm font-semibold text-white transition hover:bg-teal-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-teal-700 disabled:cursor-wait disabled:opacity-60"
+                                    >
+                                      {isSaving ? (
+                                        <LoaderCircle
+                                          className="h-4 w-4 animate-spin"
+                                          aria-hidden="true"
+                                        />
+                                      ) : (
+                                        <Plus
+                                          className="h-4 w-4"
+                                          aria-hidden="true"
+                                        />
+                                      )}
+                                      Add Student
+                                    </button>
+                                  </form>
+                                  {studentErrors[cls.id] && (
+                                    <p
+                                      role="alert"
+                                      className="mt-2 text-sm text-rose-700"
+                                    >
+                                      {studentErrors[cls.id]}
+                                    </p>
+                                  )}
+                                </div>
+                              )}
+                            </PlannerCard>
+                          );
+                        })}
                       </div>
                     </section>
                   ))}
