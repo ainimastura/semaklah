@@ -1,69 +1,650 @@
-import Image from "next/image";
+"use client";
+
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { useRouter } from "next/navigation";
+import {
+  AlertCircle,
+  ArrowUpRight,
+  LoaderCircle,
+  Plus,
+  Sparkles,
+  Users,
+  X,
+} from "lucide-react";
+import { createClient } from "@/lib/supabase";
+import PlannerCard from "@/components/ui/PlannerCard";
+
+interface ClassDraft {
+  name: string;
+  students: string[];
+}
+
+interface FormDraft {
+  name: string;
+  classes: ClassDraft[];
+}
+
+interface SubjectDraft {
+  name: string;
+  forms: FormDraft[];
+}
+
+interface ClassRow {
+  id: string;
+  name: string;
+  students: { id: string }[];
+}
+
+interface FormRow {
+  id: string;
+  name: string;
+  classes: ClassRow[];
+}
+
+interface SubjectRow {
+  id: string;
+  name: string;
+  forms: FormRow[];
+}
+
+function getErrorMessage(body: unknown, fallback: string) {
+  if (
+    typeof body === "object" &&
+    body !== null &&
+    "error" in body &&
+    typeof body.error === "string"
+  ) {
+    return body.error;
+  }
+  return fallback;
+}
 
 export default function Home() {
-  return (
-    <div className="flex flex-col flex-1 items-center justify-center bg-zinc-50 font-sans dark:bg-black">
-      <main className="flex flex-1 w-full max-w-3xl flex-col items-center justify-between py-32 px-16 bg-white dark:bg-black sm:items-start">
-        <Image
-          className="dark:invert h-5 w-[100px]"
-          src="/next.svg"
-          alt="Next.js logo"
-          width={100}
-          height={20}
-          priority
+  const router = useRouter();
+  const supabase = useMemo(() => createClient(), []);
+  const [teacherId, setTeacherId] = useState<string | null>(null);
+  const [subjects, setSubjects] = useState<SubjectRow[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [fetchError, setFetchError] = useState("");
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const [rawText, setRawText] = useState("");
+  const [draft, setDraft] = useState<SubjectDraft[] | null>(null);
+  const [setupError, setSetupError] = useState("");
+  const [setupStep, setSetupStep] = useState<"paste" | "preview">("paste");
+  const [processing, setProcessing] = useState(false);
+
+  const loadSubjects = useCallback(async (id: string) => {
+    setFetchError("");
+    const { data, error } = await supabase
+      .from("subjects")
+      .select("id, name, forms(id, name, classes(id, name, students(id)))")
+      .eq("teacher_id", id)
+      .order("name");
+
+    if (error) {
+      setFetchError("We couldn’t load your classes just now. Please try again.");
+      setSubjects([]);
+      return;
+    }
+
+    setSubjects((data ?? []) as SubjectRow[]);
+  }, [supabase]);
+
+  useEffect(() => {
+    let active = true;
+
+    async function checkTeacher() {
+      const { data } = await supabase.auth.getUser();
+      if (!active) return;
+
+      if (!data.user) {
+        router.replace("/login");
+        return;
+      }
+
+      setTeacherId(data.user.id);
+      await loadSubjects(data.user.id);
+      if (active) setLoading(false);
+    }
+
+    void checkTeacher();
+
+    return () => {
+      active = false;
+    };
+  }, [loadSubjects, router, supabase]);
+
+  function updateSubject(
+    subjectIndex: number,
+    update: (subject: SubjectDraft) => SubjectDraft,
+  ) {
+    setDraft((current) =>
+      current?.map((subject, index) =>
+        index === subjectIndex ? update(subject) : subject,
+      ) ?? null,
+    );
+  }
+
+  async function parseStudentList() {
+    setProcessing(true);
+    setSetupError("");
+    try {
+      const response = await fetch("/api/ai-setup", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ rawText }),
+      });
+      const result: unknown = await response.json();
+      if (!response.ok) {
+        throw new Error(getErrorMessage(result, "We couldn’t read that list."));
+      }
+
+      if (
+        typeof result !== "object" ||
+        result === null ||
+        !("subjects" in result) ||
+        !Array.isArray(result.subjects)
+      ) {
+        throw new Error("The student list couldn’t be organized. Please try again.");
+      }
+
+      setDraft(result.subjects as SubjectDraft[]);
+      setSetupStep("preview");
+    } catch (error) {
+      setSetupError(
+        error instanceof Error
+          ? error.message
+          : "Something went wrong while reading your list. Please try again.",
+      );
+    } finally {
+      setProcessing(false);
+    }
+  }
+
+  async function saveSetup() {
+    if (!teacherId) return;
+    setProcessing(true);
+    setSetupError("");
+    try {
+      const { data, error: sessionError } = await supabase.auth.getSession();
+      if (sessionError) throw sessionError;
+      const accessToken = data.session?.access_token;
+      if (!accessToken) {
+        router.replace("/login");
+        return;
+      }
+
+      const response = await fetch("/api/ai-setup/confirm", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${accessToken}`,
+        },
+        body: JSON.stringify({
+          teacherId,
+          subjects: draft?.map((subject) => ({
+            ...subject,
+            name: subject.name.trim(),
+            forms: subject.forms.map((form) => ({
+              ...form,
+              name: form.name.trim(),
+              classes: form.classes.map((cls) => ({
+                ...cls,
+                name: cls.name.trim(),
+                students: cls.students
+                  .map((student) => student.trim())
+                  .filter(Boolean),
+              })),
+            })),
+          })),
+        }),
+      });
+      const result: unknown = await response.json();
+      if (!response.ok) {
+        throw new Error(getErrorMessage(result, "We couldn’t save your classes."));
+      }
+
+      setDrawerOpen(false);
+      setRawText("");
+      setDraft(null);
+      setSetupStep("paste");
+      await loadSubjects(teacherId);
+    } catch (error) {
+      setSetupError(
+        error instanceof Error
+          ? error.message
+          : "Something went wrong while saving. Please try again.",
+      );
+    } finally {
+      setProcessing(false);
+    }
+  }
+
+  function closeDrawer() {
+    if (processing) return;
+    setDrawerOpen(false);
+    setSetupError("");
+  }
+
+  if (loading) {
+    return (
+      <div className="flex flex-1 items-center justify-center px-4 py-16 text-stone-600">
+        <LoaderCircle
+          className="mr-2 h-5 w-5 animate-spin text-teal-700"
+          aria-hidden="true"
         />
-        <div className="flex flex-col items-center gap-6 text-center sm:items-start sm:text-left">
-          <h1 className="max-w-xs text-3xl font-semibold leading-10 tracking-tight text-black dark:text-zinc-50">
-            To get started, edit the{" "}
-            <code className="rounded bg-black/[.06] px-1.5 py-0.5 font-mono text-[0.9em] dark:bg-white/[.08]">
-              page.tsx
-            </code>{" "}
-            file.
-          </h1>
-          <p className="max-w-md text-lg leading-8 text-zinc-600 dark:text-zinc-400">
-            Looking for a starting point or more instructions? Head over to{" "}
-            <a
-              href="https://vercel.com/templates?framework=next.js&utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-              className="font-medium text-zinc-950 dark:text-zinc-50"
-            >
-              Templates
-            </a>{" "}
-            or the{" "}
-            <a
-              href="https://nextjs.org/learn?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-              className="font-medium text-zinc-950 dark:text-zinc-50"
-            >
-              Learning
-            </a>{" "}
-            center.
+        Checking your planner…
+      </div>
+    );
+  }
+
+  return (
+    <div className="mx-auto w-full max-w-5xl">
+      <div className="mb-8 rounded-3xl bg-teal-700 p-5 text-white shadow-sm sm:flex sm:items-center sm:justify-between sm:gap-6 sm:p-7">
+        <div className="mb-4 sm:mb-0">
+          <p className="mb-1 text-sm font-medium text-teal-100">
+            A little less admin, a little more teaching
           </p>
+          <h1 className="text-xl font-bold tracking-tight sm:text-2xl">
+            Your classroom, all in one place.
+          </h1>
         </div>
-        <div className="flex flex-col gap-4 text-base font-medium sm:flex-row">
-          <a
-            className="flex h-12 w-full items-center justify-center gap-2 rounded-full bg-foreground px-5 text-background transition-colors hover:bg-[#383838] dark:hover:bg-[#ccc] md:w-[158px]"
-            href="https://vercel.com/new?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            <Image
-              className="dark:invert h-[14px] w-4"
-              src="/vercel.svg"
-              alt="Vercel logomark"
-              width={16}
-              height={14}
+        <button
+          type="button"
+          onClick={() => {
+            setDrawerOpen(true);
+            setSetupStep("paste");
+          }}
+          className="inline-flex min-h-12 w-full items-center justify-center gap-2 rounded-xl bg-white px-4 py-3 text-sm font-bold text-teal-800 shadow-sm transition hover:bg-teal-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white sm:w-auto"
+        >
+          <Sparkles className="h-4 w-4 text-emerald-500" aria-hidden="true" />
+          ✨ AI Quick Setup — Paste Student List
+        </button>
+      </div>
+
+      <section aria-labelledby="classes-heading">
+        <div className="mb-4 flex items-end justify-between gap-4">
+          <div>
+            <p className="text-sm font-medium text-stone-500">Your planner</p>
+            <h2
+              id="classes-heading"
+              className="mt-1 text-2xl font-bold tracking-tight text-stone-900"
+            >
+              My Classes
+            </h2>
+          </div>
+          {subjects.length > 0 && (
+            <span className="rounded-full bg-teal-50 px-3 py-1 text-sm font-semibold text-teal-800">
+              {subjects.reduce(
+                (total, subject) =>
+                  total +
+                  subject.forms.reduce(
+                    (formTotal, form) => formTotal + form.classes.length,
+                    0,
+                  ),
+                0,
+              )}{" "}
+              classes
+            </span>
+          )}
+        </div>
+
+        {loading ? (
+          <div className="flex min-h-48 items-center justify-center text-stone-500">
+            <LoaderCircle
+              className="mr-2 h-5 w-5 animate-spin text-teal-700"
+              aria-hidden="true"
             />
-            Deploy Now
-          </a>
-          <a
-            className="flex h-12 w-full items-center justify-center rounded-full border border-solid border-black/[.08] px-5 transition-colors hover:border-transparent hover:bg-black/[.04] dark:border-white/[.145] dark:hover:bg-[#1a1a1a] md:w-[158px]"
-            href="https://nextjs.org/docs?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-            target="_blank"
-            rel="noopener noreferrer"
+            Loading your classes…
+          </div>
+        ) : fetchError ? (
+          <PlannerCard className="p-5">
+            <div className="flex items-start gap-3 text-rose-700">
+              <AlertCircle className="mt-0.5 h-5 w-5 shrink-0" aria-hidden="true" />
+              <div>
+                <p className="font-semibold">{fetchError}</p>
+                <button
+                  type="button"
+                  onClick={() => teacherId && void loadSubjects(teacherId)}
+                  className="mt-2 min-h-10 font-semibold text-teal-800 underline underline-offset-2"
+                >
+                  Try again
+                </button>
+              </div>
+            </div>
+          </PlannerCard>
+        ) : subjects.length === 0 ? (
+          <PlannerCard className="flex flex-col items-center px-6 py-12 text-center sm:py-16">
+            <span className="mb-4 flex h-14 w-14 items-center justify-center rounded-2xl bg-emerald-50 text-emerald-600">
+              <Users className="h-7 w-7" aria-hidden="true" />
+            </span>
+            <h3 className="text-lg font-bold text-stone-900">
+              Your classes will feel right at home here
+            </h3>
+            <p className="mt-2 max-w-md text-sm leading-6 text-stone-600">
+              Paste your class list and let AI organize the subjects, forms,
+              classes, and students for you.
+            </p>
+            <button
+              type="button"
+              onClick={() => setDrawerOpen(true)}
+              className="mt-5 inline-flex min-h-12 items-center justify-center gap-2 rounded-xl bg-teal-700 px-5 py-3 text-sm font-bold text-white transition hover:bg-teal-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-teal-700"
+            >
+              <Sparkles className="h-4 w-4" aria-hidden="true" />
+              Try AI Quick Setup
+            </button>
+          </PlannerCard>
+        ) : (
+          <div className="space-y-5">
+            {subjects.map((subject) => (
+              <PlannerCard key={subject.id} className="overflow-hidden">
+                <div className="flex items-center justify-between border-b border-stone-100 px-5 py-4 sm:px-6">
+                  <div>
+                    <p className="text-xs font-semibold uppercase tracking-wide text-teal-700">
+                      Subject
+                    </p>
+                    <h3 className="mt-1 text-lg font-bold text-stone-900">
+                      {subject.name}
+                    </h3>
+                  </div>
+                  <ArrowUpRight
+                    className="h-5 w-5 text-stone-400"
+                    aria-hidden="true"
+                  />
+                </div>
+                <div className="space-y-5 p-4 sm:p-6">
+                  {subject.forms.map((form) => (
+                    <section key={form.id} aria-label={form.name}>
+                      <h4 className="mb-3 text-sm font-semibold text-stone-600">
+                        {form.name}
+                      </h4>
+                      <div className="grid gap-3 sm:grid-cols-2">
+                        {form.classes.map((cls) => (
+                          <div
+                            key={cls.id}
+                            className="rounded-xl border border-stone-200 bg-stone-50/70 p-4"
+                          >
+                            <div className="flex items-center justify-between gap-3">
+                              <h5 className="font-semibold text-stone-900">
+                                {cls.name}
+                              </h5>
+                              <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-white px-2.5 py-1 text-xs font-medium text-stone-600 ring-1 ring-stone-200">
+                                <Users
+                                  className="h-3.5 w-3.5 text-emerald-600"
+                                  aria-hidden="true"
+                                />
+                                {cls.students.length} students
+                              </span>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    </section>
+                  ))}
+                </div>
+              </PlannerCard>
+            ))}
+          </div>
+        )}
+      </section>
+
+      {drawerOpen && (
+        <div className="fixed inset-0 z-50 flex justify-end">
+          <button
+            type="button"
+            aria-label="Close AI Quick Setup"
+            onClick={closeDrawer}
+            className="absolute inset-0 bg-stone-900/40 backdrop-blur-sm"
+          />
+          <section
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="setup-title"
+            className="relative flex h-full w-full max-w-2xl flex-col bg-[#FAF9F6] shadow-2xl"
           >
-            Documentation
-          </a>
+            <header className="flex items-center justify-between border-b border-stone-200 bg-white px-5 py-4 sm:px-7">
+              <div>
+                <p className="text-xs font-semibold uppercase tracking-wide text-teal-700">
+                  Semaklah · Quick Setup
+                </p>
+                <h2 id="setup-title" className="mt-1 text-lg font-bold text-stone-900">
+                  {setupStep === "paste" ? "Add your student list" : "Check your class list"}
+                </h2>
+              </div>
+              <button
+                type="button"
+                onClick={closeDrawer}
+                aria-label="Close drawer"
+                className="flex h-11 w-11 items-center justify-center rounded-full text-stone-500 hover:bg-stone-100 focus-visible:outline-2 focus-visible:outline-teal-700"
+              >
+                <X className="h-5 w-5" aria-hidden="true" />
+              </button>
+            </header>
+
+            <div className="flex-1 overflow-y-auto p-5 sm:p-7">
+              {setupStep === "paste" ? (
+                <div>
+                  <p className="mb-4 text-sm leading-6 text-stone-600">
+                    Paste a class list, a message, or your notes. We’ll sort
+                    students into subjects, forms, and classes for you.
+                  </p>
+                  <label
+                    htmlFor="student-list"
+                    className="mb-2 block text-sm font-semibold text-stone-800"
+                  >
+                    Student list
+                  </label>
+                  <textarea
+                    id="student-list"
+                    value={rawText}
+                    onChange={(event) => setRawText(event.target.value)}
+                    placeholder={"Example:\nScience — Form 1, 1 Bestari\n1. Aina binti Rahman\n2. Daniel bin Ahmad"}
+                    rows={12}
+                    className="w-full resize-y rounded-xl border border-stone-300 bg-white p-4 text-sm leading-6 text-stone-800 outline-none placeholder:text-stone-400 focus:border-teal-600 focus:ring-2 focus:ring-teal-100"
+                  />
+                </div>
+              ) : (
+                <div className="space-y-4">
+                  <p className="text-sm leading-6 text-stone-600">
+                    Review and edit the details before saving them to your planner.
+                  </p>
+                  {draft?.map((subject, subjectIndex) => (
+                    <PlannerCard
+                      key={`subject-${subjectIndex}`}
+                      className="space-y-4 p-4 sm:p-5"
+                    >
+                      <div className="flex items-end gap-3">
+                        <label className="min-w-0 flex-1">
+                          <span className="mb-1.5 block text-xs font-semibold uppercase tracking-wide text-stone-500">
+                            Subject
+                          </span>
+                          <input
+                            value={subject.name}
+                            onChange={(event) =>
+                              updateSubject(subjectIndex, (current) => ({
+                                ...current,
+                                name: event.target.value,
+                              }))
+                            }
+                            className="min-h-11 w-full rounded-lg border border-stone-300 px-3 text-sm font-semibold text-stone-900 outline-none focus:border-teal-600 focus:ring-2 focus:ring-teal-100"
+                          />
+                        </label>
+                        <button
+                          type="button"
+                          aria-label={`Remove ${subject.name}`}
+                          onClick={() =>
+                            setDraft((current) =>
+                              current?.filter((_, index) => index !== subjectIndex) ?? null,
+                            )
+                          }
+                          className="mb-0.5 flex h-11 w-11 shrink-0 items-center justify-center rounded-lg text-stone-500 hover:bg-rose-50 hover:text-rose-700"
+                        >
+                          <X className="h-4 w-4" aria-hidden="true" />
+                        </button>
+                      </div>
+                      {subject.forms.map((form, formIndex) => (
+                        <div
+                          key={`form-${subjectIndex}-${formIndex}`}
+                          className="space-y-3 rounded-xl bg-stone-50 p-3 sm:p-4"
+                        >
+                          <label className="block">
+                            <span className="mb-1.5 block text-xs font-semibold uppercase tracking-wide text-stone-500">
+                              Form
+                            </span>
+                            <input
+                              value={form.name}
+                              onChange={(event) =>
+                                updateSubject(subjectIndex, (current) => ({
+                                  ...current,
+                                  forms: current.forms.map((item, index) =>
+                                    index === formIndex
+                                      ? { ...item, name: event.target.value }
+                                      : item,
+                                  ),
+                                }))
+                              }
+                              className="min-h-11 w-full rounded-lg border border-stone-300 bg-white px-3 text-sm font-medium text-stone-900 outline-none focus:border-teal-600 focus:ring-2 focus:ring-teal-100"
+                            />
+                          </label>
+                          {form.classes.map((cls, classIndex) => (
+                            <div
+                              key={`class-${subjectIndex}-${formIndex}-${classIndex}`}
+                              className="rounded-xl border border-stone-200 bg-white p-3"
+                            >
+                              <label className="mb-3 block">
+                                <span className="mb-1.5 block text-xs font-semibold uppercase tracking-wide text-stone-500">
+                                  Class
+                                </span>
+                                <input
+                                  value={cls.name}
+                                  onChange={(event) =>
+                                    updateSubject(subjectIndex, (current) => ({
+                                      ...current,
+                                      forms: current.forms.map((item, fIndex) =>
+                                        fIndex !== formIndex
+                                          ? item
+                                          : {
+                                              ...item,
+                                              classes: item.classes.map(
+                                                (classItem, cIndex) =>
+                                                  cIndex === classIndex
+                                                    ? {
+                                                        ...classItem,
+                                                        name: event.target.value,
+                                                      }
+                                                    : classItem,
+                                              ),
+                                            },
+                                      ),
+                                    }))
+                                  }
+                                  className="min-h-11 w-full rounded-lg border border-stone-300 px-3 text-sm font-medium text-stone-900 outline-none focus:border-teal-600 focus:ring-2 focus:ring-teal-100"
+                                />
+                              </label>
+                              <label className="block">
+                                <span className="mb-1.5 block text-xs font-semibold uppercase tracking-wide text-stone-500">
+                                  Students · one name per line
+                                </span>
+                                <textarea
+                                  value={cls.students.join("\n")}
+                                  onChange={(event) =>
+                                    updateSubject(subjectIndex, (current) => ({
+                                      ...current,
+                                      forms: current.forms.map((item, fIndex) =>
+                                        fIndex !== formIndex
+                                          ? item
+                                          : {
+                                              ...item,
+                                              classes: item.classes.map(
+                                                (classItem, cIndex) =>
+                                                  cIndex === classIndex
+                                                    ? {
+                                                        ...classItem,
+                                                        students:
+                                                          event.target.value.split("\n"),
+                                                      }
+                                                    : classItem,
+                                              ),
+                                            },
+                                      ),
+                                    }))
+                                  }
+                                  rows={Math.min(Math.max(cls.students.length, 2), 8)}
+                                  className="w-full rounded-lg border border-stone-300 px-3 py-2 text-sm leading-6 text-stone-800 outline-none focus:border-teal-600 focus:ring-2 focus:ring-teal-100"
+                                />
+                              </label>
+                            </div>
+                          ))}
+                        </div>
+                      ))}
+                    </PlannerCard>
+                  ))}
+                  {draft?.length === 0 && (
+                    <PlannerCard className="p-5 text-center text-sm text-stone-600">
+                      No subjects to save. Go back and paste a student list.
+                    </PlannerCard>
+                  )}
+                </div>
+              )}
+
+              {setupError && (
+                <p
+                  role="alert"
+                  className="mt-4 flex items-start gap-2 rounded-xl border border-rose-200 bg-rose-50 p-3 text-sm text-rose-800"
+                >
+                  <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+                  {setupError}
+                </p>
+              )}
+            </div>
+
+            <footer className="flex flex-col-reverse gap-3 border-t border-stone-200 bg-white p-5 sm:flex-row sm:justify-between sm:px-7">
+              {setupStep === "preview" ? (
+                <>
+                  <button
+                    type="button"
+                    disabled={processing}
+                    onClick={() => {
+                      setSetupStep("paste");
+                      setSetupError("");
+                    }}
+                    className="min-h-12 rounded-xl border border-stone-300 px-4 py-3 text-sm font-semibold text-stone-700 hover:bg-stone-50 disabled:opacity-50"
+                  >
+                    Back to list
+                  </button>
+                  <button
+                    type="button"
+                    disabled={processing || !draft?.length}
+                    onClick={() => void saveSetup()}
+                    className="inline-flex min-h-12 items-center justify-center gap-2 rounded-xl bg-teal-700 px-5 py-3 text-sm font-bold text-white hover:bg-teal-800 disabled:cursor-not-allowed disabled:opacity-50"
+                  >
+                    {processing && (
+                      <LoaderCircle className="h-4 w-4 animate-spin" aria-hidden="true" />
+                    )}
+                    Save to My Classes
+                  </button>
+                </>
+              ) : (
+                <div className="flex w-full justify-end">
+                  <button
+                    type="button"
+                    disabled={processing || !rawText.trim()}
+                    onClick={() => void parseStudentList()}
+                    className="inline-flex min-h-12 w-full items-center justify-center gap-2 rounded-xl bg-teal-700 px-5 py-3 text-sm font-bold text-white hover:bg-teal-800 disabled:cursor-not-allowed disabled:opacity-50 sm:w-auto"
+                  >
+                    {processing ? (
+                      <LoaderCircle className="h-4 w-4 animate-spin" aria-hidden="true" />
+                    ) : (
+                      <Plus className="h-4 w-4" aria-hidden="true" />
+                    )}
+                    Organize with AI
+                  </button>
+                </div>
+              )}
+            </footer>
+          </section>
         </div>
-      </main>
+      )}
     </div>
   );
 }
