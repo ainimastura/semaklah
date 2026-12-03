@@ -77,18 +77,20 @@ export default function SlideOverDrawer({
               </button>
             </header>
 
-            <div className="flex-1 overflow-auto bg-stone-50">
+            <div className="flex-1 overflow-auto bg-[#FAF9F6]">
               {pdfUrl ? (
                 <iframe
                   src={pdfUrl}
                   title={title}
-                  className="h-full w-full border-0"
+                  className={
+                    children ? "h-56 w-full border-0" : "h-full w-full border-0"
+                  }
                 />
-              ) : (
+              ) : !children ? (
                 <div className="flex h-full items-center justify-center p-8 text-center text-sm text-stone-500">
                   No PDF selected.
                 </div>
-              )}
+              ) : null}
               {children}
             </div>
           </motion.aside>

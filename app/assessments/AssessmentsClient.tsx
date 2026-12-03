@@ -528,6 +528,27 @@ export default function AssessmentsClient() {
     });
   }
 
+  /** Fills the AI textarea with realistic sample marks for the current roster. */
+  function handleFillSample() {
+    const max = currentMaxScore || 100;
+    const sample = students
+      .map((student, index) => {
+        const seed = (index + 1) * 37;
+        const spread = Math.max(10, Math.round(max * 0.35));
+        const score = Math.min(
+          max,
+          Math.max(
+            0,
+            Math.round(max * 0.72 + ((seed % spread) - spread / 2)),
+          ),
+        );
+        return `${index + 1}. ${student.full_name} ${score}`;
+      })
+      .join("\n");
+    setAiText(sample);
+    setAiError("");
+  }
+
   async function handleAiParse() {
     if (!aiText.trim()) {
       setAiError("Type or paste the marks list first.");
@@ -597,7 +618,6 @@ export default function AssessmentsClient() {
         );
       }
 
-      applyAiMatches(matched);
       setAiResult({
         matched,
         unmatched,
@@ -1073,23 +1093,49 @@ export default function AssessmentsClient() {
         title="AI Quick-Fill Marks"
       >
         <div className="flex h-full flex-col gap-4 p-5">
+          {(existingPdfUrl || pdfFile) && (
+            <div className="flex items-center gap-2 rounded-xl border border-stone-200 bg-white px-3 py-2.5 text-sm">
+              <FileText
+                className="h-4 w-4 shrink-0 text-teal-700"
+                aria-hidden="true"
+              />
+              {pdfFile ? (
+                <span className="min-w-0 flex-1 truncate font-medium text-stone-600">
+                  {pdfFile.name} — save the log to preview it.
+                </span>
+              ) : (
+                <a
+                  href={existingPdfUrl ?? "#"}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="min-w-0 flex-1 truncate font-semibold text-teal-700 underline decoration-teal-300 underline-offset-2 hover:text-teal-800"
+                >
+                  {title || "Question paper"} (PDF)
+                </a>
+              )}
+            </div>
+          )}
+
           <p className="text-sm text-stone-600">
             Paste or type the marks list — for example{" "}
             <span className="font-medium text-stone-800">
               “Ahmad 85, Chong Wei Ming 92, Kavitha 78”
             </span>{" "}
-            — and the assistant will match names against the{" "}
-            {selectedClassName ?? "selected class"} roster and fill the score
-            inputs for your review.
+            — from WhatsApp, Excel, or notes. The assistant matches names
+            against the {selectedClassName ?? "selected class"} roster and
+            previews the marks before applying them.
           </p>
 
           <textarea
             value={aiText}
-            onChange={(event) => setAiText(event.target.value)}
+            onChange={(event) => {
+              setAiText(event.target.value);
+              setAiResult(null);
+            }}
             rows={8}
             placeholder={"Ahmad 85\nChong Wei Ming 92\nKavitha 78"}
             aria-label="Marks list text"
-            className="w-full flex-1 rounded-xl border border-stone-300 bg-white p-3 font-mono text-sm text-stone-800 shadow-sm focus:border-teal-600 focus:outline-none focus-visible:ring-2 focus-visible:ring-teal-600/30"
+            className="w-full flex-1 resize-none rounded-xl border border-stone-300 bg-white p-3 font-mono text-sm text-stone-800 shadow-sm focus:border-teal-600 focus:outline-none focus-visible:ring-2 focus-visible:ring-teal-600/30"
           />
 
           {aiError && (
@@ -1100,12 +1146,13 @@ export default function AssessmentsClient() {
           )}
 
           {aiResult && (
-            <div className="rounded-xl border border-stone-200 bg-white p-4 text-sm">
+            <div className="rounded-xl border border-stone-200 bg-white p-4 text-sm shadow-sm">
               <p className="mb-2 font-semibold text-stone-800">
-                Review before saving
+                Preview — {aiResult.matched.length} match
+                {aiResult.matched.length === 1 ? "" : "es"}
               </p>
               {aiResult.matched.length > 0 && (
-                <ul className="mb-2 space-y-1">
+                <ul className="mb-2 max-h-56 space-y-1 overflow-auto">
                   {aiResult.matched.map((item) => (
                     <li
                       key={item.studentId}
@@ -1163,20 +1210,50 @@ export default function AssessmentsClient() {
             </div>
           )}
 
-          <div className="flex justify-end gap-2">
+          <div className="flex flex-wrap justify-end gap-2">
+            <button
+              type="button"
+              onClick={handleFillSample}
+              disabled={aiParsing || students.length === 0}
+              className="inline-flex min-h-11 items-center gap-1.5 rounded-xl border border-stone-300 bg-white px-3.5 text-sm font-medium text-stone-500 shadow-sm transition-colors hover:border-stone-400 hover:bg-stone-50 hover:text-stone-700 focus:outline-none focus-visible:ring-2 focus-visible:ring-stone-400 disabled:opacity-50"
+            >
+              Fill sample marks
+            </button>
+            {aiResult && aiResult.matched.length > 0 && (
+              <button
+                type="button"
+                onClick={() => {
+                  applyAiMatches(aiResult.matched);
+                  setAiDrawerOpen(false);
+                  setSaveNotice(
+                    `AI filled ${aiResult.matched.length} mark${aiResult.matched.length === 1 ? "" : "s"} — review and click Save marks.`,
+                  );
+                }}
+                className="inline-flex min-h-11 items-center gap-2 rounded-xl border border-teal-200 bg-teal-50 px-4 text-sm font-semibold text-teal-800 transition-colors hover:bg-teal-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-teal-600/40"
+              >
+                <ClipboardCheck
+                  className="h-4 w-4"
+                  aria-hidden="true"
+                />
+                Apply {aiResult.matched.length} mark
+                {aiResult.matched.length === 1 ? "" : "s"}
+              </button>
+            )}
             <button
               type="button"
               onClick={handleAiParse}
               disabled={aiParsing}
               className="inline-flex min-h-11 items-center gap-2 rounded-xl bg-teal-700 px-5 text-sm font-semibold text-white shadow-sm transition-colors hover:bg-teal-800 disabled:opacity-60 focus:outline-none focus-visible:ring-2 focus-visible:ring-teal-600/40"
             >
-              {aiParsing && (
+              {aiParsing ? (
                 <LoaderCircle
                   className="h-4 w-4 animate-spin"
                   aria-hidden="true"
                 />
+              ) : (
+                <Sparkles className="h-4 w-4" aria-hidden="true" />
               )}
-              {aiParsing ? "Reading marks…" : "Fill marks"}
+              {aiParsing ? "Reading marks…" : "Extract Marks with AI"}
             </button>
           </div>
         </div>
