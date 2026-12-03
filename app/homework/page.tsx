@@ -89,6 +89,7 @@ export default function HomeworkPage() {
   const [reminderError, setReminderError] = useState<string | null>(null);
   const [reminderMessage, setReminderMessage] = useState<string | null>(null);
   const [reminderLang, setReminderLang] = useState<"bm" | "en">("bm");
+  const [reminderIncludeNames, setReminderIncludeNames] = useState(true);
   const [reminderCopied, setReminderCopied] = useState(false);
 
   // Loading & feedback states
@@ -489,7 +490,13 @@ export default function HomeworkPage() {
 
   /** Students yet to submit the currently selected homework. */
   const notSubmittedStudents = selectedHomeworkId
-    ? students.filter((s) => !submittedMap[s.id])
+    ? students
+        .filter((s) => !submittedMap[s.id])
+        .map((s) => ({
+          id: s.id,
+          name: s.full_name,
+          absent: Boolean(attendanceMap[s.id]),
+        }))
     : [];
 
   const selectedSubjectName =
@@ -497,7 +504,10 @@ export default function HomeworkPage() {
   const selectedClassName =
     classes.find((c) => c.id === selectedClassId)?.name ?? "";
 
-  async function handleDraftReminder(language: "bm" | "en") {
+  async function handleDraftReminder(
+    language: "bm" | "en",
+    includeNames: boolean,
+  ) {
     if (!selectedHomework) return;
     setReminderLoading(true);
     setReminderError(null);
@@ -512,7 +522,11 @@ export default function HomeworkPage() {
           className: selectedClassName,
           title: selectedHomework.title,
           dueDate: selectedHomework.due_date,
-          notSubmitted: notSubmittedStudents.map((s) => s.full_name),
+          pending: notSubmittedStudents.map((s) => ({
+            name: s.name,
+            absent: s.absent,
+          })),
+          includeNames,
           language,
         }),
       });
@@ -534,14 +548,21 @@ export default function HomeworkPage() {
 
   function openReminderDrawer() {
     setReminderDrawerOpen(true);
-    void handleDraftReminder(reminderLang);
+    void handleDraftReminder(reminderLang, reminderIncludeNames);
   }
 
   function handleReminderLangToggle(language: "bm" | "en") {
     if (language === reminderLang) return;
     setReminderLang(language);
     setReminderCopied(false);
-    void handleDraftReminder(language);
+    void handleDraftReminder(language, reminderIncludeNames);
+  }
+
+  function handleReminderNamesToggle(includeNames: boolean) {
+    if (includeNames === reminderIncludeNames) return;
+    setReminderIncludeNames(includeNames);
+    setReminderCopied(false);
+    void handleDraftReminder(reminderLang, includeNames);
   }
 
   async function handleCopyReminder() {
@@ -1060,34 +1081,64 @@ export default function HomeworkPage() {
             {notSubmittedStudents.length === 1 ? "" : "s"} yet to submit.
           </p>
 
-          <div
-            role="group"
-            aria-label="Message language"
-            className="flex items-center gap-1 rounded-xl border border-stone-200 bg-white p-1 shadow-sm"
-          >
+          <div className="flex flex-wrap items-center gap-2">
+            <div
+              role="group"
+              aria-label="Message language"
+              className="flex items-center gap-1 rounded-xl border border-stone-200 bg-white p-1 shadow-sm"
+            >
+              <button
+                type="button"
+                onClick={() => handleReminderLangToggle("bm")}
+                aria-pressed={reminderLang === "bm"}
+                className={`flex-1 rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E]/40 ${
+                  reminderLang === "bm"
+                    ? "bg-[#0F766E] text-white shadow-sm"
+                    : "text-stone-600 hover:bg-stone-100"
+                }`}
+              >
+                Bahasa Melayu
+              </button>
+              <button
+                type="button"
+                onClick={() => handleReminderLangToggle("en")}
+                aria-pressed={reminderLang === "en"}
+                className={`flex-1 rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E]/40 ${
+                  reminderLang === "en"
+                    ? "bg-[#0F766E] text-white shadow-sm"
+                    : "text-stone-600 hover:bg-stone-100"
+                }`}
+              >
+                English
+              </button>
+            </div>
+
             <button
               type="button"
-              onClick={() => handleReminderLangToggle("bm")}
-              aria-pressed={reminderLang === "bm"}
-              className={`flex-1 rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E]/40 ${
-                reminderLang === "bm"
-                  ? "bg-[#0F766E] text-white shadow-sm"
-                  : "text-stone-600 hover:bg-stone-100"
+              role="switch"
+              aria-checked={reminderIncludeNames}
+              onClick={() => handleReminderNamesToggle(!reminderIncludeNames)}
+              disabled={reminderLoading || notSubmittedStudents.length === 0}
+              className={`inline-flex min-h-9 items-center gap-2 rounded-full border px-3 text-xs font-semibold transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E]/40 disabled:opacity-50 ${
+                reminderIncludeNames
+                  ? "border-teal-200 bg-teal-50 text-[#0F766E]"
+                  : "border-stone-200 bg-white text-stone-500"
               }`}
             >
-              Bahasa Melayu
-            </button>
-            <button
-              type="button"
-              onClick={() => handleReminderLangToggle("en")}
-              aria-pressed={reminderLang === "en"}
-              className={`flex-1 rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E]/40 ${
-                reminderLang === "en"
-                  ? "bg-[#0F766E] text-white shadow-sm"
-                  : "text-stone-600 hover:bg-stone-100"
-              }`}
-            >
-              English
+              <span
+                className={`relative inline-flex h-4 w-7 shrink-0 items-center rounded-full transition-colors ${
+                  reminderIncludeNames ? "bg-[#0F766E]" : "bg-stone-300"
+                }`}
+              >
+                <span
+                  className={`inline-block h-3 w-3 rounded-full bg-white shadow-sm transition-transform ${
+                    reminderIncludeNames
+                      ? "translate-x-[14px]"
+                      : "translate-x-[2px]"
+                  }`}
+                />
+              </span>
+              List student names
             </button>
           </div>
 

@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 
 const ILMU_MODEL = process.env.ILMU_MODEL ?? "ilmu-glm-5.3";
 
-const SYSTEM_PROMPT = `You are a helpful assistant for a Malaysian school teacher. The teacher will send details about a homework assignment and the students who have not submitted it yet.
+const SYSTEM_PROMPT = `You are a helpful assistant for a Malaysian school teacher. The teacher will send details about a homework assignment and a list of students who have not submitted it yet. Some students may be marked absent on the due date.
 
 Your job is to draft a polite, ready-to-send WhatsApp reminder message for parents/guardians, and return ONLY strict JSON with exactly this shape:
 
@@ -11,17 +11,33 @@ Your job is to draft a polite, ready-to-send WhatsApp reminder message for paren
 Rules:
 1. Use a warm, polite, professional tone suitable for a WhatsApp message addressed to parents/guardians (ibu bapa / penjaga).
 2. Mention the subject, class name, assignment title, and due date naturally.
-3. Gently remind that the homework has not been submitted yet. You may mention the NUMBER of students still pending, but DO NOT list individual student names in the message — that is private information.
-4. Keep it concise: 4-6 short sentences. Start with an appropriate greeting (e.g. "Assalamualaikum dan salam sejahtera" when writing in Malay) and end with a signature placeholder "– Cikgu".
-5. Use simple line breaks for WhatsApp readability. No markdown formatting, no code fences, no explanations.
-6. Write in Bahasa Melayu by default. If the request includes "language": "en", write the same style of message in English.`;
+3. Gently remind that the homework has not been submitted yet.
+4. START with an appropriate greeting (e.g. "Assalamualaikum dan salam sejahtera" when writing in Malay) and END with a polite closing reminder to submit the homework promptly, followed by the signature "– Cikgu".
+5. Keep it concise: the greeting (1-2 sentences), the list (see rule 6), and the closing (1-2 sentences). No other prose.
+6. WHEN the request sets "includeNames": true AND provides the student list, include a clean NUMBERED list of EVERY single student who has not submitted, formatted exactly as:
+1. Full Student Name
+2. Full Student Name
+...continuing for the COMPLETE list, one per line.
+   - You MUST include every single student from the provided list. NEVER truncate, summarise, group, or skip any name. If there are 25 students, list all 25.
+   - PRESERVE full Malaysian names exactly and intact, including connectors such as "bin", "binti", "a/l", "a/p". Never truncate or drop name parts.
+   - If a student is marked absent ("(Tidak hadir)" / "(Absent)" in the input), append "(Tidak hadir)" (Bahasa Melayu) or "(Absent)" (English) after their name on the same line, e.g. "3. Ahmad Zulkifli (Tidak hadir)".
+   - Do not renumber or reorder the list; keep the input order.
+7. WHEN "includeNames": false or no student names are provided, do NOT list any names — just mention the NUMBER of students still pending.
+8. Use simple line breaks for WhatsApp readability. No markdown formatting, no code fences, no explanations.
+9. Write in Bahasa Melayu by default. If the request includes "language": "en", write the same style of message in English.`;
+
+interface PendingStudent {
+  name: string;
+  absent: boolean;
+}
 
 interface ReminderRequest {
   subject: string;
   className: string;
   title: string;
   dueDate: string | null;
-  notSubmitted: string[];
+  pending: PendingStudent[];
+  includeNames: boolean;
   language: "bm" | "en";
 }
 
@@ -35,6 +51,14 @@ function isNonEmptyString(value: unknown): value is string {
 
 function isLanguage(value: unknown): value is "bm" | "en" {
   return value === "bm" || value === "en";
+}
+
+function isPendingStudent(value: unknown): value is PendingStudent {
+  return (
+    isRecord(value) &&
+    isNonEmptyString(value.name) &&
+    typeof value.absent === "boolean"
+  );
 }
 
 export async function POST(request: Request) {
@@ -65,13 +89,13 @@ export async function POST(request: Request) {
     );
   }
   if (
-    !Array.isArray(body.notSubmitted) ||
-    !body.notSubmitted.every(isNonEmptyString)
+    !Array.isArray(body.pending) ||
+    !body.pending.every(isPendingStudent)
   ) {
     return NextResponse.json(
       {
         error:
-          "notSubmitted is required and must be an array of non-empty strings.",
+          "pending is required and must be an array of { name: string, absent: boolean }.",
       },
       { status: 400 },
     );
@@ -82,16 +106,30 @@ export async function POST(request: Request) {
     className: isNonEmptyString(body.className) ? body.className : "",
     title: body.title,
     dueDate: isNonEmptyString(body.dueDate) ? body.dueDate : null,
-    notSubmitted: body.notSubmitted,
+    pending: body.pending,
+    includeNames: body.includeNames === true,
     language: isLanguage(body.language) ? body.language : "bm",
   };
+
+  const absentLabel =
+    payload.language === "en" ? "(Absent)" : "(Tidak hadir)";
+  const studentLines = payload.pending
+    .map(
+      (student, index) =>
+        `${index + 1}. ${student.name}${student.absent ? ` ${absentLabel}` : ""}`,
+    )
+    .join("\n");
 
   const userMessage = [
     `Subject: ${payload.subject || "(not stated)"}`,
     `Class: ${payload.className || "(not stated)"}`,
     `Assignment title: ${payload.title}`,
     `Due date: ${payload.dueDate ?? "(no due date)"}`,
-    `Students who have not submitted (${payload.notSubmitted.length} total): ${payload.notSubmitted.join(", ")}`,
+    `Students who have not submitted (${payload.pending.length} total, in order):`,
+    studentLines,
+    `List student names in the message: ${
+      payload.includeNames && payload.pending.length > 0 ? "YES" : "NO"
+    }`,
     `Message language: ${payload.language === "en" ? "English" : "Bahasa Melayu"}`,
   ].join("\n");
 
