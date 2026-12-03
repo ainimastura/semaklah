@@ -6,9 +6,11 @@ import {
   BookOpen,
   Calendar,
   CheckCircle2,
+  Copy,
   FileText,
   Loader2,
   Plus,
+  Sparkles,
   Trash2,
   Upload,
 } from "lucide-react";
@@ -80,6 +82,14 @@ export default function HomeworkPage() {
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [previewTitle, setPreviewTitle] = useState("");
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
+
+  // AI WhatsApp reminder state
+  const [reminderDrawerOpen, setReminderDrawerOpen] = useState(false);
+  const [reminderLoading, setReminderLoading] = useState(false);
+  const [reminderError, setReminderError] = useState<string | null>(null);
+  const [reminderMessage, setReminderMessage] = useState<string | null>(null);
+  const [reminderLang, setReminderLang] = useState<"bm" | "en">("bm");
+  const [reminderCopied, setReminderCopied] = useState(false);
 
   // Loading & feedback states
   const [loadingInitial, setLoadingInitial] = useState(true);
@@ -477,6 +487,74 @@ export default function HomeworkPage() {
     setDrawerOpen(true);
   }
 
+  /** Students yet to submit the currently selected homework. */
+  const notSubmittedStudents = selectedHomeworkId
+    ? students.filter((s) => !submittedMap[s.id])
+    : [];
+
+  const selectedSubjectName =
+    subjects.find((s) => s.id === selectedSubjectId)?.name ?? "";
+  const selectedClassName =
+    classes.find((c) => c.id === selectedClassId)?.name ?? "";
+
+  async function handleDraftReminder(language: "bm" | "en") {
+    if (!selectedHomework) return;
+    setReminderLoading(true);
+    setReminderError(null);
+    setReminderMessage(null);
+    setReminderCopied(false);
+    try {
+      const response = await fetch("/api/ai-reminder", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          subject: selectedSubjectName,
+          className: selectedClassName,
+          title: selectedHomework.title,
+          dueDate: selectedHomework.due_date,
+          notSubmitted: notSubmittedStudents.map((s) => s.full_name),
+          language,
+        }),
+      });
+      const body = await response.json();
+      if (!response.ok) {
+        throw new Error(body?.error ?? "AI request failed.");
+      }
+      setReminderMessage(body.message ?? "");
+    } catch (err) {
+      setReminderError(
+        err instanceof Error
+          ? err.message
+          : "We couldn’t draft that reminder. Please try again.",
+      );
+    } finally {
+      setReminderLoading(false);
+    }
+  }
+
+  function openReminderDrawer() {
+    setReminderDrawerOpen(true);
+    void handleDraftReminder(reminderLang);
+  }
+
+  function handleReminderLangToggle(language: "bm" | "en") {
+    if (language === reminderLang) return;
+    setReminderLang(language);
+    setReminderCopied(false);
+    void handleDraftReminder(language);
+  }
+
+  async function handleCopyReminder() {
+    if (!reminderMessage) return;
+    try {
+      await navigator.clipboard.writeText(reminderMessage);
+      setReminderCopied(true);
+      window.setTimeout(() => setReminderCopied(false), 2000);
+    } catch {
+      setReminderError("Couldn’t copy — please select and copy manually.");
+    }
+  }
+
   return (
     <div className="min-h-screen bg-[#FAF9F6] px-4 pb-28 pt-6 text-stone-800 sm:px-6 lg:px-8 lg:pb-10">
       <div className="mx-auto max-w-4xl space-y-6">
@@ -777,6 +855,16 @@ export default function HomeworkPage() {
                         </button>
                       )}
 
+                      <button
+                        type="button"
+                        onClick={openReminderDrawer}
+                        disabled={reminderLoading || students.length === 0}
+                        className="inline-flex items-center gap-1.5 rounded-xl border border-teal-200 bg-teal-50 px-3 py-1.5 text-xs font-semibold text-[#0F766E] transition-colors hover:bg-teal-100 disabled:opacity-50"
+                      >
+                        <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
+                        Draft WhatsApp Reminder
+                      </button>
+
                       <span className="inline-flex items-center gap-1.5 rounded-full bg-teal-50 px-3 py-1 text-xs font-bold text-[#0F766E] ring-1 ring-inset ring-teal-600/20">
                         <CheckCircle2 className="h-3.5 w-3.5" />
                         {completedCount} / {students.length} complete ·{" "}
@@ -951,6 +1039,106 @@ export default function HomeworkPage() {
         title={previewTitle}
         pdfUrl={previewUrl}
       />
+
+      {/* AI WhatsApp Reminder Drawer */}
+      <SlideOverDrawer
+        open={reminderDrawerOpen}
+        onClose={() => setReminderDrawerOpen(false)}
+        title="WhatsApp Reminder"
+      >
+        <div className="flex h-full flex-col gap-4 p-5">
+          <p className="text-sm text-stone-600">
+            A ready-to-send reminder for parents/guardians about{" "}
+            <span className="font-medium text-stone-800">
+              {selectedHomework?.title ?? "this homework"}
+            </span>
+            {selectedHomework?.due_date && (
+              <> (due {selectedHomework.due_date})</>
+            )}
+            .{" "}
+            {notSubmittedStudents.length} student
+            {notSubmittedStudents.length === 1 ? "" : "s"} yet to submit.
+          </p>
+
+          <div
+            role="group"
+            aria-label="Message language"
+            className="flex items-center gap-1 rounded-xl border border-stone-200 bg-white p-1 shadow-sm"
+          >
+            <button
+              type="button"
+              onClick={() => handleReminderLangToggle("bm")}
+              aria-pressed={reminderLang === "bm"}
+              className={`flex-1 rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E]/40 ${
+                reminderLang === "bm"
+                  ? "bg-[#0F766E] text-white shadow-sm"
+                  : "text-stone-600 hover:bg-stone-100"
+              }`}
+            >
+              Bahasa Melayu
+            </button>
+            <button
+              type="button"
+              onClick={() => handleReminderLangToggle("en")}
+              aria-pressed={reminderLang === "en"}
+              className={`flex-1 rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E]/40 ${
+                reminderLang === "en"
+                  ? "bg-[#0F766E] text-white shadow-sm"
+                  : "text-stone-600 hover:bg-stone-100"
+              }`}
+            >
+              English
+            </button>
+          </div>
+
+          {reminderLoading && (
+            <div className="flex items-center justify-center gap-2 rounded-xl border border-stone-200 bg-white py-10 text-sm text-stone-500">
+              <Loader2 className="h-4 w-4 animate-spin text-[#0F766E]" />
+              Drafting your message…
+            </div>
+          )}
+
+          {!reminderLoading && reminderError && (
+            <div className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">
+              {reminderError}
+            </div>
+          )}
+
+          {!reminderLoading && !reminderError && reminderMessage && (
+            <div className="flex-1 overflow-auto rounded-xl border border-stone-200 bg-white p-4 shadow-sm">
+              <p className="whitespace-pre-wrap text-sm leading-relaxed text-stone-800">
+                {reminderMessage}
+              </p>
+            </div>
+          )}
+
+          <div className="flex flex-wrap justify-end gap-2">
+            {!reminderLoading && reminderMessage && (
+              <button
+                type="button"
+                onClick={() => handleCopyReminder()}
+                className={`inline-flex min-h-11 items-center gap-2 rounded-xl px-5 text-sm font-semibold shadow-sm transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E]/40 ${
+                  reminderCopied
+                    ? "bg-teal-100 text-teal-800"
+                    : "bg-[#0F766E] text-white hover:bg-[#115E59]"
+                }`}
+              >
+                {reminderCopied ? (
+                  <>
+                    <CheckCircle2 className="h-4 w-4" aria-hidden="true" />
+                    Copied!
+                  </>
+                ) : (
+                  <>
+                    <Copy className="h-4 w-4" aria-hidden="true" />
+                    Copy Message
+                  </>
+                )}
+              </button>
+            )}
+          </div>
+        </div>
+      </SlideOverDrawer>
     </div>
   );
 }

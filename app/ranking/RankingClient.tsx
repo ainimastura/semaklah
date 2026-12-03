@@ -4,17 +4,22 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import {
   AlertCircle,
+  CheckCircle2,
   ChevronDown,
   ChevronUp,
+  Copy,
   Download,
   LoaderCircle,
   Lock,
+  MessageSquareText,
   Trash2,
   Trophy,
   Wand2,
 } from "lucide-react";
 import PlannerCard from "@/components/ui/PlannerCard";
+import SlideOverDrawer from "@/components/ui/SlideOverDrawer";
 import { createClient } from "@/lib/supabase";
+import { fetchDailyAttendance } from "@/lib/attendance";
 
 interface SubjectRow {
   id: string;
@@ -182,6 +187,20 @@ export default function RankingClient() {
   const [openReportId, setOpenReportId] = useState("");
   const [reportSort, setReportSort] = useState<"name" | "rank">("name");
   const [reportError, setReportError] = useState("");
+
+  // AI Ulasan Guru state
+  const [ulasanDrawerOpen, setUlasanDrawerOpen] = useState(false);
+  const [ulasanLoading, setUlasanLoading] = useState(false);
+  const [ulasanError, setUlasanError] = useState("");
+  const [ulasanText, setUlasanText] = useState<string | null>(null);
+  const [ulasanStudent, setUlasanStudent] = useState<RankEntry | null>(null);
+  const [ulasanLang, setUlasanLang] = useState<"bm" | "en">("bm");
+  const [ulasanCopied, setUlasanCopied] = useState(false);
+
+  // Attendance rate per student (percentage) for the AI Ulasan Guru.
+  const [attendanceRates, setAttendanceRates] = useState<
+    Record<string, number>
+  >({});
 
   useEffect(() => {
     let active = true;
@@ -421,6 +440,59 @@ export default function RankingClient() {
     setTpValues(values);
   }, [supabase, scopedClassIds]);
 
+  // Attendance rate per student across all recorded sessions in the scoped
+  // classes: present sessions / total sessions the student had a record in.
+  const loadAttendanceRates = useCallback(async () => {
+    if (scopedClassIds.length === 0) {
+      setAttendanceRates({});
+      return;
+    }
+    const { data: sessionsData, error: sessionsError } = await supabase
+      .from("attendance_sessions")
+      .select("id, class_id")
+      .in("class_id", scopedClassIds);
+
+    if (sessionsError) return;
+    const sessionIds = ((sessionsData ?? []) as { id: string }[]).map(
+      (s) => s.id,
+    );
+    if (sessionIds.length === 0) {
+      setAttendanceRates({});
+      return;
+    }
+    const { data: recordsData, error: recordsError } = await supabase
+      .from("attendance_records")
+      .select("student_id, is_present")
+      .in("session_id", sessionIds);
+
+    if (recordsError) return;
+
+    const totals = new Map<string, { present: number; total: number }>();
+    for (const row of (recordsData ?? []) as {
+      student_id: string;
+      is_present: boolean | null;
+    }[]) {
+      const tally = totals.get(row.student_id) ?? { present: 0, total: 0 };
+      tally.total += 1;
+      if (row.is_present === true) tally.present += 1;
+      totals.set(row.student_id, tally);
+    }
+
+    const rates: Record<string, number> = {};
+    for (const [studentId, tally] of totals) {
+      if (tally.total > 0) {
+        rates[studentId] = Math.round((tally.present / tally.total) * 100);
+      }
+    }
+    setAttendanceRates(rates);
+  }, [supabase, scopedClassIds]);
+
+  useEffect(() => {
+    void Promise.resolve().then(() => {
+      void loadAttendanceRates();
+    });
+  }, [loadAttendanceRates]);
+
   useEffect(() => {
     void Promise.resolve().then(() => {
       void loadRanking();
@@ -498,6 +570,92 @@ export default function RankingClient() {
       if (score >= range.min && score <= range.max) return range.tp;
     }
     return null;
+  }
+
+  /** Quiz/exam average (%) for Ulasan Guru: each student's assessment total
+   * relative to the top scorer in the current filter (the ranking page only
+   * aggregates totals, not per-assessment max scores). */
+  const quizAveragesByStudent = useMemo(() => {
+    const averages: Record<string, number | null> = {};
+    if (rankEntries.length === 0) return averages;
+    const topAssessment = Math.max(
+      1,
+      ...rankEntries.map((entry) => entry.assessmentTotal),
+    );
+    for (const entry of rankEntries) {
+      averages[entry.student.id] =
+        entry.assessmentTotal > 0
+          ? Math.round((entry.assessmentTotal / topAssessment) * 100)
+          : entry.assessmentTotal === 0
+            ? 0
+            : null;
+    }
+    return averages;
+  }, [rankEntries]);
+
+  async function handleDraftUlasan(
+    entry: RankEntry,
+    language: "bm" | "en",
+  ) {
+    setUlasanLoading(true);
+    setUlasanError("");
+    setUlasanText(null);
+    setUlasanCopied(false);
+    try {
+      const className =
+        scopedClasses.find((item) => item.id === entry.classId)?.name ?? "";
+      const response = await fetch("/api/ai-ulasan", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          studentName: entry.student.full_name,
+          subject: selectedSubject?.name ?? "",
+          className,
+          attendanceRate: attendanceRates[entry.student.id] ?? null,
+          homeworkPoints: entry.homeworkTotal,
+          quizAverage: quizAveragesByStudent[entry.student.id] ?? null,
+          tpLevel: tpValues[entry.student.id] ?? null,
+          language,
+        }),
+      });
+      const body = await response.json();
+      if (!response.ok) {
+        throw new Error(body?.error ?? "AI request failed.");
+      }
+      setUlasanText(body.ulasan ?? "");
+    } catch (err) {
+      setUlasanError(
+        err instanceof Error
+          ? err.message
+          : "We couldn’t draft that ulasan. Please try again.",
+      );
+    } finally {
+      setUlasanLoading(false);
+    }
+  }
+
+  function openUlasanDrawer(entry: RankEntry) {
+    setUlasanStudent(entry);
+    setUlasanDrawerOpen(true);
+    void handleDraftUlasan(entry, ulasanLang);
+  }
+
+  function handleUlasanLangToggle(language: "bm" | "en") {
+    if (language === ulasanLang || !ulasanStudent) return;
+    setUlasanLang(language);
+    setUlasanCopied(false);
+    void handleDraftUlasan(ulasanStudent, language);
+  }
+
+  async function handleCopyUlasan() {
+    if (!ulasanText) return;
+    try {
+      await navigator.clipboard.writeText(ulasanText);
+      setUlasanCopied(true);
+      window.setTimeout(() => setUlasanCopied(false), 2000);
+    } catch {
+      setUlasanError("Couldn’t copy — please select and copy manually.");
+    }
   }
 
   async function applyTpRanges() {
@@ -1042,6 +1200,19 @@ export default function RankingClient() {
                           aria-hidden="true"
                         />
                       )}
+                      <button
+                        type="button"
+                        onClick={() => openUlasanDrawer(entry)}
+                        aria-label={`Draft ulasan guru for ${entry.student.full_name}`}
+                        title="Draft Ulasan Guru"
+                        className="inline-flex h-8 items-center gap-1 rounded-full border border-teal-200 bg-teal-50 px-2.5 text-xs font-semibold text-teal-700 transition-colors hover:bg-teal-100 hover:text-teal-800 focus:outline-none focus-visible:ring-2 focus-visible:ring-teal-600/40"
+                      >
+                        <MessageSquareText
+                          className="h-3.5 w-3.5"
+                          aria-hidden="true"
+                        />
+                        Ulasan
+                      </button>
                     </div>
                   </li>
                 )),
@@ -1286,6 +1457,122 @@ export default function RankingClient() {
           )}
         </section>
       )}
+
+      {/* AI Ulasan Guru Drawer */}
+      <SlideOverDrawer
+        open={ulasanDrawerOpen}
+        onClose={() => setUlasanDrawerOpen(false)}
+        title="Ulasan Guru"
+      >
+        <div className="flex h-full flex-col gap-4 p-5">
+          {ulasanStudent && (
+            <div className="rounded-xl border border-stone-200 bg-white p-4 shadow-sm">
+              <p className="text-sm font-bold text-stone-900">
+                {ulasanStudent.student.full_name}
+              </p>
+              <div className="mt-2 flex flex-wrap gap-1.5">
+                <span className="rounded-full bg-amber-50 px-2.5 py-1 text-xs font-semibold text-amber-800">
+                  HW {ulasanStudent.homeworkTotal} pts
+                </span>
+                <span className="rounded-full bg-sky-50 px-2.5 py-1 text-xs font-semibold text-sky-800">
+                  Quiz/Exam {ulasanStudent.assessmentTotal}
+                </span>
+                <span className="rounded-full bg-teal-50 px-2.5 py-1 text-xs font-semibold text-teal-800">
+                  {attendanceRates[ulasanStudent.student.id] !== undefined
+                    ? `Kehadiran ${attendanceRates[ulasanStudent.student.id]}%`
+                    : "Kehadiran –"}
+                </span>
+                <span className="rounded-full bg-stone-100 px-2.5 py-1 text-xs font-semibold text-stone-600">
+                  {tpValues[ulasanStudent.student.id] !== undefined
+                    ? `TP${tpValues[ulasanStudent.student.id]}`
+                    : "TP –"}
+                </span>
+              </div>
+            </div>
+          )}
+
+          <div
+            role="group"
+            aria-label="Ulasan language"
+            className="flex items-center gap-1 rounded-xl border border-stone-200 bg-white p-1 shadow-sm"
+          >
+            <button
+              type="button"
+              onClick={() => handleUlasanLangToggle("bm")}
+              aria-pressed={ulasanLang === "bm"}
+              className={`flex-1 rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-teal-600/40 ${
+                ulasanLang === "bm"
+                  ? "bg-teal-700 text-white shadow-sm"
+                  : "text-stone-600 hover:bg-stone-100"
+              }`}
+            >
+              Bahasa Melayu
+            </button>
+            <button
+              type="button"
+              onClick={() => handleUlasanLangToggle("en")}
+              aria-pressed={ulasanLang === "en"}
+              className={`flex-1 rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-teal-600/40 ${
+                ulasanLang === "en"
+                  ? "bg-teal-700 text-white shadow-sm"
+                  : "text-stone-600 hover:bg-stone-100"
+              }`}
+            >
+              English
+            </button>
+          </div>
+
+          {ulasanLoading && (
+            <div className="flex items-center justify-center gap-2 rounded-xl border border-stone-200 bg-white py-10 text-sm text-stone-500">
+              <LoaderCircle
+                className="h-4 w-4 animate-spin text-teal-700"
+                aria-hidden="true"
+              />
+              Menulis ulasan…
+            </div>
+          )}
+
+          {!ulasanLoading && ulasanError && (
+            <div className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">
+              {ulasanError}
+            </div>
+          )}
+
+          {!ulasanLoading && !ulasanError && ulasanText && (
+            <div className="flex-1 overflow-auto rounded-xl border border-stone-200 bg-white p-4 shadow-sm">
+              <p className="text-sm leading-relaxed text-stone-800">
+                {ulasanText}
+              </p>
+            </div>
+          )}
+
+          <div className="flex flex-wrap justify-end gap-2">
+            {!ulasanLoading && ulasanText && (
+              <button
+                type="button"
+                onClick={() => handleCopyUlasan()}
+                className={`inline-flex min-h-11 items-center gap-2 rounded-xl px-5 text-sm font-semibold shadow-sm transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-teal-600/40 ${
+                  ulasanCopied
+                    ? "bg-teal-100 text-teal-800"
+                    : "bg-teal-700 text-white hover:bg-teal-800"
+                }`}
+              >
+                {ulasanCopied ? (
+                  <>
+                    <CheckCircle2 className="h-4 w-4" aria-hidden="true" />
+                    Copied!
+                  </>
+                ) : (
+                  <>
+                    <Copy className="h-4 w-4" aria-hidden="true" />
+                    Copy
+                  </>
+                )}
+              </button>
+            )}
+          </div>
+        </div>
+      </SlideOverDrawer>
     </main>
   );
 }
