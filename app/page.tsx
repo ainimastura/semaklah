@@ -6,6 +6,8 @@ import Link from "next/link";
 import {
   AlertCircle,
   CalendarCheck2,
+  CalendarClock,
+  CheckCircle2,
   ChevronDown,
   ChevronUp,
   ClipboardCheck,
@@ -63,6 +65,28 @@ interface AttentionEntry {
   subjectName: string;
   reasons: string[];
 }
+
+interface QuickLogAttendance {
+  class_id: string;
+  subject_id: string;
+  date: string;
+  absent_student_ids: string[];
+}
+
+interface QuickLogHomework {
+  class_id: string;
+  subject_id: string;
+  title: string;
+  due_date: string | null;
+}
+
+interface QuickLogResult {
+  attendance: QuickLogAttendance | null;
+  homework: QuickLogHomework | null;
+}
+
+const SAMPLE_QUICK_LOG =
+  "Semua murid 1 Bestari hadir hari ini kecuali Aina Sofea dan Lim Wei Jie tak datang, dan tolong buat homework Bab 3 Latihan Pengukuhan due esok";
 
 function getErrorMessage(body: unknown, fallback: string) {
   if (
@@ -169,6 +193,16 @@ export default function Home() {
     className: string;
     subjectId: string;
   } | null>(null);
+
+  // AI Quick Log
+  const [quickLogText, setQuickLogText] = useState("");
+  const [quickLogParsing, setQuickLogParsing] = useState(false);
+  const [quickLogError, setQuickLogError] = useState("");
+  const [quickLogResult, setQuickLogResult] = useState<QuickLogResult | null>(
+    null,
+  );
+  const [quickLogSaving, setQuickLogSaving] = useState(false);
+  const [quickLogNotice, setQuickLogNotice] = useState("");
 
   const loadSubjects = useCallback(async (id: string) => {
     setFetchError("");
@@ -361,6 +395,172 @@ export default function Home() {
       setAttentionLoading(false);
     }
   }, [supabase]);
+
+  /** Flattens the subject tree into the roster context for ai-quick-log. */
+  const buildQuickLogContext = useCallback(() => {
+    return subjects.flatMap((subject) =>
+      subject.forms.flatMap((form) =>
+        form.classes.map((cls) => ({
+          class_id: cls.id,
+          class_name: cls.name,
+          subject_id: subject.id,
+          subject_name: subject.name,
+          students: cls.students.map((student) => ({
+            id: student.id,
+            name: student.full_name,
+          })),
+        })),
+      ),
+    );
+  }, [subjects]);
+
+  async function handleQuickLogParse() {
+    if (!quickLogText.trim()) {
+      setQuickLogError("Type or paste a sentence first.");
+      return;
+    }
+    const classes = buildQuickLogContext();
+    if (classes.length === 0) {
+      setQuickLogError("Add your classes and students first.");
+      return;
+    }
+
+    setQuickLogParsing(true);
+    setQuickLogError("");
+    setQuickLogResult(null);
+    setQuickLogNotice("");
+    try {
+      const response = await fetch("/api/ai-quick-log", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          prompt: quickLogText,
+          classes,
+          today: new Date().toISOString().slice(0, 10),
+        }),
+      });
+      const body = await response.json();
+      if (!response.ok) {
+        throw new Error(body?.error ?? "AI request failed.");
+      }
+      setQuickLogResult(body as QuickLogResult);
+    } catch (error) {
+      setQuickLogError(
+        error instanceof Error
+          ? error.message
+          : "We couldn’t read that sentence. Please try again.",
+      );
+    } finally {
+      setQuickLogParsing(false);
+    }
+  }
+
+  /** Resolves display info for a matched class/subject in a quick-log action. */
+  function quickLogClassInfo(classId: string, subjectId: string) {
+    for (const subject of subjects) {
+      for (const form of subject.forms) {
+        for (const cls of form.classes) {
+          if (cls.id === classId) {
+            const subjectMatch =
+              subjectId === subject.id || subjectId === ""
+                ? subject
+                : undefined;
+            return {
+              className: cls.name,
+              subjectName: subjectMatch?.name ?? subject.name,
+              students: cls.students,
+            };
+          }
+        }
+      }
+    }
+    return null;
+  }
+
+  async function handleQuickLogConfirm() {
+    if (!quickLogResult || !teacherId) return;
+    setQuickLogSaving(true);
+    setQuickLogError("");
+    setQuickLogNotice("");
+    try {
+      const done: string[] = [];
+
+      const attendance = quickLogResult.attendance;
+      if (attendance) {
+        const info = quickLogClassInfo(
+          attendance.class_id,
+          attendance.subject_id,
+        );
+        if (!info) throw new Error("The matched class no longer exists.");
+
+        const time = `${String(new Date().getHours()).padStart(2, "0")}:${String(
+          new Date().getMinutes(),
+        ).padStart(2, "0")}`;
+
+        const { data: session, error: sessionError } = await supabase
+          .from("attendance_sessions")
+          .insert({
+            class_id: attendance.class_id,
+            session_date: attendance.date,
+            session_time: time,
+          })
+          .select("id")
+          .single();
+        if (sessionError) throw sessionError;
+
+        const absentIds = new Set(attendance.absent_student_ids);
+        const roster = info.students.map((student) => ({
+          session_id: session.id,
+          student_id: student.id,
+          is_present: !absentIds.has(student.id),
+        }));
+        if (roster.length > 0) {
+          const { error: recordsError } = await supabase
+            .from("attendance_records")
+            .upsert(roster, { onConflict: "session_id,student_id" });
+          if (recordsError) throw recordsError;
+        }
+
+        done.push(
+          `attendance for ${info.className} (${attendance.date}) logged — ${roster.length - absentIds.size} present, ${absentIds.size} absent`,
+        );
+      }
+
+      const homework = quickLogResult.homework;
+      if (homework) {
+        const info = quickLogClassInfo(
+          homework.class_id,
+          homework.subject_id,
+        );
+        if (!info) throw new Error("The matched class no longer exists.");
+
+        const { error: hwError } = await supabase.from("homeworks").insert({
+          class_id: homework.class_id,
+          title: homework.title,
+          due_date: homework.due_date ?? null,
+          pdf_url: null,
+        });
+        if (hwError) throw hwError;
+
+        done.push(
+          `homework “${homework.title}” for ${info.className}${homework.due_date ? ` (due ${homework.due_date})` : ""} created`,
+        );
+      }
+
+      setQuickLogResult(null);
+      setQuickLogText("");
+      setQuickLogNotice(`Logged ${done.join(" and ")}.`);
+      await loadSubjects(teacherId);
+    } catch (error) {
+      setQuickLogError(
+        error instanceof Error
+          ? `We couldn’t save that: ${error.message}`
+          : "We couldn’t save that log. Please try again.",
+      );
+    } finally {
+      setQuickLogSaving(false);
+    }
+  }
 
   function toggleClass(classId: string) {
     setExpandedClassIds((current) => {
@@ -771,6 +971,215 @@ export default function Home() {
           ✨ AI Quick Setup — Paste Student List
         </button>
       </div>
+
+      {subjects.length > 0 && (
+        <section aria-labelledby="quick-log-heading" className="mb-8">
+          <PlannerCard className="p-4 sm:p-5">
+            <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Sparkles
+                  className="h-4 w-4 text-teal-700"
+                  aria-hidden="true"
+                />
+                <h2
+                  id="quick-log-heading"
+                  className="text-sm font-bold text-stone-900"
+                >
+                  Quick Log with AI
+                </h2>
+              </div>
+              <button
+                type="button"
+                disabled={quickLogParsing || quickLogSaving}
+                onClick={() => setQuickLogText(SAMPLE_QUICK_LOG)}
+                className="inline-flex min-h-9 items-center gap-1.5 rounded-lg border border-stone-300 bg-white px-2.5 text-xs font-semibold text-stone-500 transition hover:border-teal-300 hover:bg-teal-50/60 hover:text-teal-800 disabled:opacity-50"
+              >
+                <MessageCircle className="h-3.5 w-3.5" aria-hidden="true" />
+                Fill Sample Command
+              </button>
+            </div>
+
+            <div className="flex flex-col gap-2 sm:flex-row">
+              <input
+                type="text"
+                value={quickLogText}
+                onChange={(event) => {
+                  setQuickLogText(event.target.value);
+                  setQuickLogResult(null);
+                  setQuickLogError("");
+                  setQuickLogNotice("");
+                }}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter") {
+                    event.preventDefault();
+                    void handleQuickLogParse();
+                  }
+                }}
+                placeholder="e.g. Semua murid 1 Bestari hadir hari ini kecuali Ali, dan set homework Bab 3 esok"
+                aria-label="Quick log sentence"
+                className="min-h-12 min-w-0 flex-1 rounded-xl border border-stone-300 bg-white px-3.5 text-sm text-stone-800 outline-none placeholder:text-stone-400 focus:border-teal-600 focus:ring-2 focus:ring-teal-100"
+              />
+              <button
+                type="button"
+                onClick={() => void handleQuickLogParse()}
+                disabled={quickLogParsing || !quickLogText.trim()}
+                className="inline-flex min-h-12 items-center justify-center gap-2 rounded-xl bg-teal-700 px-5 text-sm font-semibold text-white shadow-sm transition hover:bg-teal-800 disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                {quickLogParsing ? (
+                  <LoaderCircle
+                    className="h-4 w-4 animate-spin"
+                    aria-hidden="true"
+                  />
+                ) : (
+                  <Sparkles className="h-4 w-4" aria-hidden="true" />
+                )}
+                {quickLogParsing ? "Reading…" : "Log it"}
+              </button>
+            </div>
+
+            {quickLogError && (
+              <p
+                role="alert"
+                className="mt-3 flex items-start gap-2 rounded-xl border border-rose-200 bg-rose-50 p-3 text-sm text-rose-800"
+              >
+                <AlertCircle
+                  className="mt-0.5 h-4 w-4 shrink-0"
+                  aria-hidden="true"
+                />
+                {quickLogError}
+              </p>
+            )}
+
+            {quickLogNotice && (
+              <p className="mt-3 flex items-center gap-2 rounded-xl border border-teal-200 bg-teal-50 px-3 py-2.5 text-sm font-medium text-teal-800">
+                <CheckCircle2
+                  className="h-4 w-4 shrink-0"
+                  aria-hidden="true"
+                />
+                {quickLogNotice}
+              </p>
+            )}
+
+            {quickLogResult && (
+              <div className="mt-4 rounded-xl border border-teal-200 bg-teal-50/50 p-4">
+                <p className="mb-3 text-sm font-bold text-stone-900">
+                  Confirm before saving
+                </p>
+                <div className="space-y-3">
+                  {quickLogResult.attendance && (
+                    <div className="rounded-lg border border-stone-200 bg-white p-3">
+                      <p className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wide text-teal-700">
+                        <CalendarClock
+                          className="h-3.5 w-3.5"
+                          aria-hidden="true"
+                        />
+                        Attendance
+                      </p>
+                      {(() => {
+                        const info = quickLogClassInfo(
+                          quickLogResult.attendance.class_id,
+                          quickLogResult.attendance.subject_id,
+                        );
+                        const absentIds = new Set(
+                          quickLogResult.attendance.absent_student_ids,
+                        );
+                        const absentees = (info?.students ?? []).filter(
+                          (student) => absentIds.has(student.id),
+                        );
+                        return (
+                          <div className="mt-1.5 text-sm text-stone-700">
+                            <p>
+                              <span className="font-semibold">
+                                {info?.className ?? "Unknown class"}
+                              </span>{" "}
+                              ({info?.subjectName ?? "–"}) ·{" "}
+                              {quickLogResult.attendance.date}
+                            </p>
+                            <p className="mt-1 text-xs">
+                              {info && info.students.length > 0
+                                ? absentees.length === 0
+                                  ? "All students present"
+                                  : `Absent (${absentees.length}): ${absentees
+                                      .map((s) => s.full_name)
+                                      .join(", ")}`
+                                : "No students in this class"}
+                            </p>
+                          </div>
+                        );
+                      })()}
+                    </div>
+                  )}
+
+                  {quickLogResult.homework && (
+                    <div className="rounded-lg border border-stone-200 bg-white p-3">
+                      <p className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wide text-teal-700">
+                        <ClipboardList
+                          className="h-3.5 w-3.5"
+                          aria-hidden="true"
+                        />
+                        Homework
+                      </p>
+                      {(() => {
+                        const info = quickLogClassInfo(
+                          quickLogResult.homework.class_id,
+                          quickLogResult.homework.subject_id,
+                        );
+                        return (
+                          <div className="mt-1.5 text-sm text-stone-700">
+                            <p className="font-semibold">
+                              {quickLogResult.homework.title}
+                            </p>
+                            <p className="mt-1 text-xs">
+                              {info?.className ?? "Unknown class"} (
+                              {info?.subjectName ?? "–"})
+                              {quickLogResult.homework.due_date
+                                ? ` · due ${quickLogResult.homework.due_date}`
+                                : " · no due date"}
+                            </p>
+                          </div>
+                        );
+                      })()}
+                    </div>
+                  )}
+
+                  <div className="flex flex-wrap justify-end gap-2">
+                    <button
+                      type="button"
+                      disabled={quickLogSaving}
+                      onClick={() => {
+                        setQuickLogResult(null);
+                        setQuickLogError("");
+                      }}
+                      className="inline-flex min-h-10 items-center rounded-xl border border-stone-300 bg-white px-4 text-sm font-semibold text-stone-600 transition hover:bg-stone-50 disabled:opacity-50"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="button"
+                      disabled={quickLogSaving}
+                      onClick={() => void handleQuickLogConfirm()}
+                      className="inline-flex min-h-10 items-center gap-2 rounded-xl bg-teal-700 px-5 text-sm font-semibold text-white shadow-sm transition hover:bg-teal-800 disabled:cursor-wait disabled:opacity-50"
+                    >
+                      {quickLogSaving ? (
+                        <LoaderCircle
+                          className="h-4 w-4 animate-spin"
+                          aria-hidden="true"
+                        />
+                      ) : (
+                        <CheckCircle2
+                          className="h-4 w-4"
+                          aria-hidden="true"
+                        />
+                      )}
+                      {quickLogSaving ? "Saving…" : "Confirm & Save"}
+                    </button>
+                  </div>
+                </div>
+              </div>
+            )}
+          </PlannerCard>
+        </section>
+      )}
 
       <section aria-labelledby="quick-actions-heading" className="mb-8">
         <h2

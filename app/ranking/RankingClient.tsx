@@ -170,6 +170,11 @@ export default function RankingClient() {
   const [rankingLoading, setRankingLoading] = useState(false);
   const [rankError, setRankError] = useState("");
 
+  // Completed-homework count per student (CSV export + KPI).
+  const [homeworkCompletedByStudent, setHomeworkCompletedByStudent] = useState<
+    Record<string, number>
+  >({});
+
   const [tpValues, setTpValues] = useState<Record<string, number>>({});
   const [tpSavingStudentId, setTpSavingStudentId] = useState<string | null>(
     null,
@@ -335,7 +340,7 @@ export default function RankingClient() {
       homeworkIds.length
         ? supabase
             .from("homework_submissions")
-            .select("student_id, marks_awarded")
+            .select("student_id, marks_awarded, is_completed")
             .in("homework_id", homeworkIds)
         : Promise.resolve({ data: [], error: null } as const),
       assessmentIds.length
@@ -353,15 +358,24 @@ export default function RankingClient() {
     }
 
     const homeworkTotals = new Map<string, number>();
+    const homeworkCompleted = new Map<string, number>();
     for (const row of (homeworkMarksResult.data ?? []) as {
       student_id: string;
       marks_awarded: number | null;
+      is_completed: boolean | null;
     }[]) {
-      if (row.marks_awarded === null) continue;
-      homeworkTotals.set(
-        row.student_id,
-        (homeworkTotals.get(row.student_id) ?? 0) + row.marks_awarded,
-      );
+      if (row.marks_awarded !== null) {
+        homeworkTotals.set(
+          row.student_id,
+          (homeworkTotals.get(row.student_id) ?? 0) + row.marks_awarded,
+        );
+      }
+      if (row.is_completed === true) {
+        homeworkCompleted.set(
+          row.student_id,
+          (homeworkCompleted.get(row.student_id) ?? 0) + 1,
+        );
+      }
     }
 
     const assessmentTotals = new Map<string, number>();
@@ -395,6 +409,9 @@ export default function RankingClient() {
     );
 
     setRankEntries(entries);
+    setHomeworkCompletedByStudent(
+      Object.fromEntries(homeworkCompleted.entries()),
+    );
     setRankingLoading(false);
   }, [supabase, scopedClassIds]);
 
@@ -911,6 +928,53 @@ export default function RankingClient() {
     return board;
   }, [rankEntries]);
 
+  /** 1-click PBD/Excel CSV export of the currently filtered ranking. */
+  function handleExportCsv() {
+    if (rankEntries.length === 0) return;
+
+    const header =
+      "Rank,Student Name,Class,Attendance (%),Homework Completed,Homework Points,Quiz/Exam Score,Total Points,Latest TP Level";
+    const lines: string[] = [];
+
+    for (const group of rankBoard) {
+      for (const entry of group.entries) {
+        const className =
+          scopedClasses.find((item) => item.id === entry.classId)?.name ?? "";
+        const attendance = attendanceRates[entry.student.id];
+        const homeworkDone = homeworkCompletedByStudent[entry.student.id] ?? 0;
+        const tp = tpValues[entry.student.id];
+        lines.push(
+          [
+            group.rank,
+            `"${entry.student.full_name.replace(/"/g, '""')}"`,
+            `"${className.replace(/"/g, '""')}"`,
+            attendance ?? "",
+            homeworkDone,
+            entry.homeworkTotal,
+            entry.assessmentTotal,
+            entry.combined,
+            tp === undefined ? "" : `TP${tp}`,
+          ].join(","),
+        );
+      }
+    }
+
+    const csv = [header, ...lines].join("\n");
+    const blob = new Blob([`\uFEFF${csv}`], {
+      type: "text/csv;charset=utf-8",
+    });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `semaklah-ranking-${classId ? selectedClassName : "all-classes"}-${new Date()
+      .toISOString()
+      .slice(0, 10)}.csv`;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+  }
+
   if (loading) {
     return (
       <main className="mx-auto flex min-h-[60vh] max-w-[1440px] items-center justify-center px-4">
@@ -1133,10 +1197,21 @@ export default function RankingClient() {
               <h2 className="text-sm font-bold text-stone-900">
                 Combined score = homework marks + assessment marks
               </h2>
-              <span className="rounded-full bg-teal-50 px-3 py-1 text-xs font-semibold text-teal-800">
-                Ranking:{" "}
-                {classId ? `Class ${selectedClassName}` : "All My Classes"}
-              </span>
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="rounded-full bg-teal-50 px-3 py-1 text-xs font-semibold text-teal-800">
+                  Ranking:{" "}
+                  {classId ? `Class ${selectedClassName}` : "All My Classes"}
+                </span>
+                <button
+                  type="button"
+                  onClick={handleExportCsv}
+                  disabled={rankEntries.length === 0}
+                  className="inline-flex min-h-9 items-center gap-1.5 rounded-xl border border-teal-200 bg-teal-50 px-3 text-xs font-semibold text-teal-800 shadow-sm transition-colors hover:bg-teal-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-teal-600/40 disabled:opacity-50"
+                >
+                  <Download className="h-3.5 w-3.5" aria-hidden="true" />
+                  Export CSV
+                </button>
+              </div>
             </div>
             <ol className="divide-y divide-stone-100">
               {rankBoard.map((group) =>
