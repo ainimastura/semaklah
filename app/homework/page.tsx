@@ -1,0 +1,656 @@
+"use client";
+
+import { useCallback, useEffect, useMemo, useState } from "react";
+import {
+  BookOpen,
+  Calendar,
+  CheckCircle2,
+  FileText,
+  Loader2,
+  Plus,
+  Upload,
+} from "lucide-react";
+import { createClient } from "@/lib/supabase";
+import { uploadClassPdf } from "@/lib/storage";
+import PlannerCard from "@/components/ui/PlannerCard";
+import TactileCheckRow from "@/components/ui/TactileCheckRow";
+import SlideOverDrawer from "@/components/ui/SlideOverDrawer";
+
+interface Subject {
+  id: string;
+  name: string;
+}
+
+interface FormItem {
+  id: string;
+  subject_id: string;
+  name: string;
+}
+
+interface ClassItem {
+  id: string;
+  form_id: string;
+  name: string;
+}
+
+interface Student {
+  id: string;
+  class_id: string;
+  full_name: string;
+}
+
+interface Homework {
+  id: string;
+  class_id: string;
+  title: string;
+  pdf_url: string | null;
+  due_date: string | null;
+}
+
+export default function HomeworkPage() {
+  const supabase = useMemo(() => createClient(), []);
+
+  // Hierarchy selectors
+  const [subjects, setSubjects] = useState<Subject[]>([]);
+  const [forms, setForms] = useState<FormItem[]>([]);
+  const [classes, setClasses] = useState<ClassItem[]>([]);
+
+  const [selectedSubjectId, setSelectedSubjectId] = useState<string>("");
+  const [selectedFormId, setSelectedFormId] = useState<string>("");
+  const [selectedClassId, setSelectedClassId] = useState<string>("");
+
+  // Class data
+  const [students, setStudents] = useState<Student[]>([]);
+  const [homeworks, setHomeworks] = useState<Homework[]>([]);
+  const [selectedHomeworkId, setSelectedHomeworkId] = useState<string>("");
+  const [completedMap, setCompletedMap] = useState<Record<string, boolean>>({});
+
+  // Create homework form state
+  const [showCreateForm, setShowCreateForm] = useState(false);
+  const [title, setTitle] = useState("");
+  const [dueDate, setDueDate] = useState("");
+  const [pdfFile, setPdfFile] = useState<File | null>(null);
+  const [creating, setCreating] = useState(false);
+
+  // SlideOverDrawer PDF preview state
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const [previewTitle, setPreviewTitle] = useState("");
+  const [previewUrl, setPreviewUrl] = useState<string | null>(null);
+
+  // Loading & feedback states
+  const [loadingInitial, setLoadingInitial] = useState(true);
+  const [loadingClassData, setLoadingClassData] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  // 1. Load Subjects on mount
+  useEffect(() => {
+    let active = true;
+    async function loadSubjects() {
+      setLoadingInitial(true);
+      const { data, error } = await supabase
+        .from("subjects")
+        .select("id, name")
+        .order("name");
+
+      if (!active) return;
+      if (error) {
+        setErrorMsg(error.message);
+      } else {
+        const list = data ?? [];
+        setSubjects(list);
+        if (list.length > 0) {
+          setSelectedSubjectId(list[0].id);
+        }
+      }
+      setLoadingInitial(false);
+    }
+    loadSubjects();
+    return () => {
+      active = false;
+    };
+  }, [supabase]);
+
+  // 2. Load Forms when Subject changes
+  useEffect(() => {
+    if (!selectedSubjectId) {
+      setForms([]);
+      setSelectedFormId("");
+      return;
+    }
+    let active = true;
+    async function loadForms() {
+      const { data, error } = await supabase
+        .from("forms")
+        .select("id, subject_id, name")
+        .eq("subject_id", selectedSubjectId)
+        .order("name");
+
+      if (!active) return;
+      if (error) {
+        setErrorMsg(error.message);
+      } else {
+        const list = data ?? [];
+        setForms(list);
+        setSelectedFormId(list.length > 0 ? list[0].id : "");
+      }
+    }
+    loadForms();
+    return () => {
+      active = false;
+    };
+  }, [selectedSubjectId, supabase]);
+
+  // 3. Load Classes when Form changes
+  useEffect(() => {
+    if (!selectedFormId) {
+      setClasses([]);
+      setSelectedClassId("");
+      return;
+    }
+    let active = true;
+    async function loadClasses() {
+      const { data, error } = await supabase
+        .from("classes")
+        .select("id, form_id, name")
+        .eq("form_id", selectedFormId)
+        .order("name");
+
+      if (!active) return;
+      if (error) {
+        setErrorMsg(error.message);
+      } else {
+        const list = data ?? [];
+        setClasses(list);
+        setSelectedClassId(list.length > 0 ? list[0].id : "");
+      }
+    }
+    loadClasses();
+    return () => {
+      active = false;
+    };
+  }, [selectedFormId, supabase]);
+
+  // 4. Load Students & Homeworks when Class changes
+  const fetchClassData = useCallback(
+    async (classId: string) => {
+      if (!classId) {
+        setStudents([]);
+        setHomeworks([]);
+        setSelectedHomeworkId("");
+        return;
+      }
+      setLoadingClassData(true);
+      setErrorMsg(null);
+
+      const [studentsRes, homeworksRes] = await Promise.all([
+        supabase
+          .from("students")
+          .select("id, class_id, full_name")
+          .eq("class_id", classId)
+          .order("full_name"),
+        supabase
+          .from("homeworks")
+          .select("id, class_id, title, pdf_url, due_date")
+          .eq("class_id", classId)
+          .order("due_date", { ascending: true }),
+      ]);
+
+      if (studentsRes.error) {
+        setErrorMsg(studentsRes.error.message);
+      } else {
+        setStudents(studentsRes.data ?? []);
+      }
+
+      if (homeworksRes.error) {
+        setErrorMsg(homeworksRes.error.message);
+      } else {
+        const hwList = homeworksRes.data ?? [];
+        setHomeworks(hwList);
+        setSelectedHomeworkId((prev) =>
+          hwList.some((h) => h.id === prev) ? prev : (hwList[0]?.id ?? ""),
+        );
+      }
+
+      setLoadingClassData(false);
+    },
+    [supabase],
+  );
+
+  useEffect(() => {
+    fetchClassData(selectedClassId);
+  }, [selectedClassId, fetchClassData]);
+
+  // 5. Load Submissions whenever Selected Homework changes
+  useEffect(() => {
+    if (!selectedHomeworkId) {
+      setCompletedMap({});
+      return;
+    }
+    let active = true;
+    async function loadSubmissions() {
+      const { data, error } = await supabase
+        .from("homework_submissions")
+        .select("student_id, is_completed")
+        .eq("homework_id", selectedHomeworkId);
+
+      if (!active) return;
+      if (error) {
+        setErrorMsg(error.message);
+      } else {
+        const map: Record<string, boolean> = {};
+        for (const row of data ?? []) {
+          map[row.student_id] = Boolean(row.is_completed);
+        }
+        setCompletedMap(map);
+      }
+    }
+    loadSubmissions();
+    return () => {
+      active = false;
+    };
+  }, [selectedHomeworkId, supabase]);
+
+  // Create a new homework assignment
+  async function handleCreateHomework(e: React.FormEvent) {
+    e.preventDefault();
+    if (!selectedClassId || !title.trim()) return;
+
+    setCreating(true);
+    setErrorMsg(null);
+
+    try {
+      let pdfUrl: string | null = null;
+      if (pdfFile) {
+        pdfUrl = await uploadClassPdf(pdfFile, "homework-pdfs");
+      }
+
+      const { data, error } = await supabase
+        .from("homeworks")
+        .insert({
+          class_id: selectedClassId,
+          title: title.trim(),
+          due_date: dueDate || null,
+          pdf_url: pdfUrl,
+        })
+        .select("id, class_id, title, pdf_url, due_date")
+        .single();
+
+      if (error) throw new Error(error.message);
+
+      if (data) {
+        setHomeworks((prev) => [...prev, data]);
+        setSelectedHomeworkId(data.id);
+      }
+
+      setTitle("");
+      setDueDate("");
+      setPdfFile(null);
+      setShowCreateForm(false);
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error ? err.message : "Failed to create homework.",
+      );
+    } finally {
+      setCreating(false);
+    }
+  }
+
+  // Upsert student completion on tap (marks_awarded is auto-generated in Postgres)
+  const handleToggleStudent = useCallback(
+    async (studentId: string, checked: boolean) => {
+      if (!selectedHomeworkId) return;
+
+      // Optimistic UI update
+      setCompletedMap((prev) => ({ ...prev, [studentId]: checked }));
+
+      const { error } = await supabase.from("homework_submissions").upsert(
+        {
+          homework_id: selectedHomeworkId,
+          student_id: studentId,
+          is_completed: checked,
+        },
+        { onConflict: "homework_id,student_id" },
+      );
+
+      if (error) {
+        // Revert if DB fails
+        setCompletedMap((prev) => ({ ...prev, [studentId]: !checked }));
+        setErrorMsg(`Could not save submission: ${error.message}`);
+      }
+    },
+    [selectedHomeworkId, supabase],
+  );
+
+  const selectedHomework = homeworks.find((h) => h.id === selectedHomeworkId);
+  const completedCount = students.filter((s) => completedMap[s.id]).length;
+
+  function openPdfPreview(hw: Homework) {
+    setPreviewTitle(hw.title);
+    setPreviewUrl(hw.pdf_url);
+    setDrawerOpen(true);
+  }
+
+  return (
+    <div className="min-h-screen bg-[#FAF9F6] px-4 py-6 text-stone-800 sm:px-6 lg:px-8">
+      <div className="mx-auto max-w-4xl space-y-6">
+        {/* Header */}
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h1 className="flex items-center gap-2.5 text-2xl font-bold tracking-tight text-stone-900">
+              <BookOpen className="h-6 w-6 text-[#0F766E]" />
+              Homework Tracker
+            </h1>
+            <p className="mt-1 text-sm text-stone-500">
+              Assign class homework, preview worksheets, and tick off completed
+              submissions (+1 mark each).
+            </p>
+          </div>
+
+          {selectedClassId && (
+            <button
+              type="button"
+              onClick={() => setShowCreateForm((v) => !v)}
+              className="inline-flex items-center gap-2 rounded-xl bg-[#0F766E] px-4 py-2.5 text-sm font-semibold text-white shadow-sm transition-colors hover:bg-[#115E59] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E]"
+            >
+              <Plus className="h-4 w-4" />
+              {showCreateForm ? "Close Form" : "New Homework"}
+            </button>
+          )}
+        </div>
+
+        {errorMsg && (
+          <div className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">
+            {errorMsg}
+          </div>
+        )}
+
+        {/* Subject -> Form -> Class Selector Card */}
+        <PlannerCard className="p-4 sm:p-5">
+          {loadingInitial ? (
+            <div className="flex items-center gap-2 text-sm text-stone-500">
+              <Loader2 className="h-4 w-4 animate-spin text-[#0F766E]" />
+              Loading classes...
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+              <div>
+                <label className="mb-1.5 block text-xs font-semibold uppercase tracking-wider text-stone-500">
+                  Subject
+                </label>
+                <select
+                  value={selectedSubjectId}
+                  onChange={(e) => setSelectedSubjectId(e.target.value)}
+                  className="w-full rounded-xl border border-stone-200 bg-[#FAF9F6] px-3 py-2.5 text-sm font-medium text-stone-800 focus:border-[#0F766E] focus:outline-none focus:ring-2 focus:ring-[#0F766E]/20"
+                >
+                  {subjects.length === 0 && (
+                    <option value="">No subjects yet</option>
+                  )}
+                  {subjects.map((sub) => (
+                    <option key={sub.id} value={sub.id}>
+                      {sub.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label className="mb-1.5 block text-xs font-semibold uppercase tracking-wider text-stone-500">
+                  Form / Year
+                </label>
+                <select
+                  value={selectedFormId}
+                  onChange={(e) => setSelectedFormId(e.target.value)}
+                  disabled={forms.length === 0}
+                  className="w-full rounded-xl border border-stone-200 bg-[#FAF9F6] px-3 py-2.5 text-sm font-medium text-stone-800 disabled:opacity-50 focus:border-[#0F766E] focus:outline-none focus:ring-2 focus:ring-[#0F766E]/20"
+                >
+                  {forms.length === 0 && (
+                    <option value="">No forms available</option>
+                  )}
+                  {forms.map((form) => (
+                    <option key={form.id} value={form.id}>
+                      {form.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label className="mb-1.5 block text-xs font-semibold uppercase tracking-wider text-stone-500">
+                  Class
+                </label>
+                <select
+                  value={selectedClassId}
+                  onChange={(e) => setSelectedClassId(e.target.value)}
+                  disabled={classes.length === 0}
+                  className="w-full rounded-xl border border-stone-200 bg-[#FAF9F6] px-3 py-2.5 text-sm font-medium text-stone-800 disabled:opacity-50 focus:border-[#0F766E] focus:outline-none focus:ring-2 focus:ring-[#0F766E]/20"
+                >
+                  {classes.length === 0 && (
+                    <option value="">No classes available</option>
+                  )}
+                  {classes.map((cls) => (
+                    <option key={cls.id} value={cls.id}>
+                      {cls.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+          )}
+        </PlannerCard>
+
+        {/* Create New Homework Form */}
+        {showCreateForm && selectedClassId && (
+          <PlannerCard className="border-[#0F766E]/30 p-5">
+            <h2 className="mb-4 text-base font-semibold text-stone-900">
+              Create New Homework
+            </h2>
+            <form onSubmit={handleCreateHomework} className="space-y-4">
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-stone-600">
+                    Homework Title *
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    placeholder="e.g. Bab 3 Latihan Pengukuhan"
+                    value={title}
+                    onChange={(e) => setTitle(e.target.value)}
+                    className="w-full rounded-xl border border-stone-200 bg-[#FAF9F6] px-3.5 py-2.5 text-sm text-stone-800 placeholder:text-stone-400 focus:border-[#0F766E] focus:outline-none focus:ring-2 focus:ring-[#0F766E]/20"
+                  />
+                </div>
+
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-stone-600">
+                    Due Date (Optional)
+                  </label>
+                  <input
+                    type="date"
+                    value={dueDate}
+                    onChange={(e) => setDueDate(e.target.value)}
+                    className="w-full rounded-xl border border-stone-200 bg-[#FAF9F6] px-3.5 py-2.5 text-sm text-stone-800 focus:border-[#0F766E] focus:outline-none focus:ring-2 focus:ring-[#0F766E]/20"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="mb-1 block text-xs font-medium text-stone-600">
+                  Worksheet PDF (Optional)
+                </label>
+                <label className="flex cursor-pointer items-center gap-3 rounded-xl border border-dashed border-stone-300 bg-[#FAF9F6] px-4 py-3 text-sm text-stone-600 transition-colors hover:border-[#0F766E] hover:bg-teal-50/30">
+                  <Upload className="h-4 w-4 shrink-0 text-[#0F766E]" />
+                  <span className="truncate">
+                    {pdfFile
+                      ? pdfFile.name
+                      : "Click to upload homework PDF..."}
+                  </span>
+                  <input
+                    type="file"
+                    accept="application/pdf"
+                    onChange={(e) => setPdfFile(e.target.files?.[0] ?? null)}
+                    className="hidden"
+                  />
+                </label>
+              </div>
+
+              <div className="flex justify-end gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setShowCreateForm(false)}
+                  className="rounded-xl border border-stone-200 px-4 py-2 text-sm font-medium text-stone-600 hover:bg-stone-50"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={creating || !title.trim()}
+                  className="inline-flex items-center gap-2 rounded-xl bg-[#0F766E] px-5 py-2 text-sm font-semibold text-white transition-colors hover:bg-[#115E59] disabled:opacity-50"
+                >
+                  {creating && <Loader2 className="h-4 w-4 animate-spin" />}
+                  {creating ? "Saving..." : "Save Homework"}
+                </button>
+              </div>
+            </form>
+          </PlannerCard>
+        )}
+
+        {/* Homework List & Student Submission Checklist */}
+        {loadingClassData ? (
+          <PlannerCard className="flex items-center justify-center p-10 text-sm text-stone-500">
+            <Loader2 className="mr-2 h-5 w-5 animate-spin text-[#0F766E]" />
+            Loading homework & roster...
+          </PlannerCard>
+        ) : !selectedClassId ? (
+          <PlannerCard className="p-8 text-center text-sm text-stone-500">
+            Select a Subject, Form, and Class above (or create one on the
+            Dashboard first).
+          </PlannerCard>
+        ) : homeworks.length === 0 ? (
+          <PlannerCard className="p-8 text-center">
+            <p className="text-sm font-medium text-stone-700">
+              No homework assigned to this class yet.
+            </p>
+            <p className="mt-1 text-xs text-stone-500">
+              Click &ldquo;New Homework&rdquo; above to create the first
+              assignment.
+            </p>
+          </PlannerCard>
+        ) : (
+          <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
+            {/* Left column: Homework Selector Cards */}
+            <div className="space-y-3 lg:col-span-5">
+              <h2 className="text-xs font-semibold uppercase tracking-wider text-stone-500">
+                Assignments ({homeworks.length})
+              </h2>
+              {homeworks.map((hw) => {
+                const isSelected = hw.id === selectedHomeworkId;
+                return (
+                  <PlannerCard
+                    key={hw.id}
+                    onClick={() => setSelectedHomeworkId(hw.id)}
+                    className={`cursor-pointer p-4 transition-all ${
+                      isSelected
+                        ? "border-[#0F766E] ring-2 ring-[#0F766E]/20"
+                        : "hover:border-stone-300"
+                    }`}
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0 flex-1">
+                        <h3 className="truncate text-sm font-semibold text-stone-900">
+                          {hw.title}
+                        </h3>
+                        {hw.due_date && (
+                          <p className="mt-1 flex items-center gap-1.5 text-xs text-stone-500">
+                            <Calendar className="h-3.5 w-3.5 text-stone-400" />
+                            Due: {hw.due_date}
+                          </p>
+                        )}
+                      </div>
+
+                      {hw.pdf_url && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            openPdfPreview(hw);
+                          }}
+                          className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-teal-200 bg-teal-50 px-2.5 py-1.5 text-xs font-semibold text-[#0F766E] transition-colors hover:bg-teal-100"
+                        >
+                          <FileText className="h-3.5 w-3.5" />
+                          PDF
+                        </button>
+                      )}
+                    </div>
+                  </PlannerCard>
+                );
+              })}
+            </div>
+
+            {/* Right column: Student Checklist */}
+            <div className="lg:col-span-7">
+              {selectedHomework && (
+                <PlannerCard className="overflow-hidden">
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-stone-100 bg-stone-50/70 px-5 py-4">
+                    <div>
+                      <h2 className="text-base font-semibold text-stone-900">
+                        {selectedHomework.title}
+                      </h2>
+                      <p className="text-xs text-stone-500">
+                        Tap a student to mark complete (+1 mark)
+                      </p>
+                    </div>
+
+                    <div className="flex items-center gap-2">
+                      {selectedHomework.pdf_url && (
+                        <button
+                          type="button"
+                          onClick={() => openPdfPreview(selectedHomework)}
+                          className="inline-flex items-center gap-1.5 rounded-xl border border-stone-200 bg-white px-3 py-1.5 text-xs font-semibold text-stone-700 shadow-xs hover:bg-stone-50"
+                        >
+                          <FileText className="h-3.5 w-3.5 text-[#0F766E]" />
+                          View PDF
+                        </button>
+                      )}
+
+                      <span className="inline-flex items-center gap-1.5 rounded-full bg-teal-50 px-3 py-1 text-xs font-bold text-[#0F766E] ring-1 ring-inset ring-teal-600/20">
+                        <CheckCircle2 className="h-3.5 w-3.5" />
+                        {completedCount} / {students.length}
+                      </span>
+                    </div>
+                  </div>
+
+                  {students.length === 0 ? (
+                    <div className="p-8 text-center text-sm text-stone-500">
+                      No students in this class yet. Add students on the
+                      Dashboard.
+                    </div>
+                  ) : (
+                    <div className="divide-y divide-stone-100 p-2">
+                      {students.map((student) => (
+                        <TactileCheckRow
+                          key={student.id}
+                          studentId={student.id}
+                          studentName={student.full_name}
+                          checked={Boolean(completedMap[student.id])}
+                          onToggle={handleToggleStudent}
+                        />
+                      ))}
+                    </div>
+                  )}
+                </PlannerCard>
+              )}
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* PDF Preview Drawer */}
+      <SlideOverDrawer
+        open={drawerOpen}
+        onClose={() => setDrawerOpen(false)}
+        title={previewTitle}
+        pdfUrl={previewUrl}
+      />
+    </div>
+  );
+}
