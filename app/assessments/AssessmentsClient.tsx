@@ -1,12 +1,13 @@
 "use client";
 
-import { FormEvent, useCallback, useEffect, useMemo, useState } from "react";
+import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import {
   AlertCircle,
   ClipboardCheck,
   FileText,
   LoaderCircle,
+  Plus,
   Sparkles,
   Trash2,
 } from "lucide-react";
@@ -41,6 +42,12 @@ interface StudentRow {
 }
 
 interface MarkRow {
+  student_id: string;
+  score: number | null;
+}
+
+interface ClassMarkRow {
+  assessment_id: string;
   student_id: string;
   score: number | null;
 }
@@ -153,6 +160,9 @@ export default function AssessmentsClient() {
 
   // Quiz/Exam log bar
   const [assessments, setAssessments] = useState<AssessmentRow[]>([]);
+  // Mirror of `assessments` readable inside effects without re-triggering them
+  // (so saving the log does not wipe in-progress mark edits).
+  const assessmentsRef = useRef<AssessmentRow[]>([]);
   const [selectedAssessmentId, setSelectedAssessmentId] = useState("");
   const [title, setTitle] = useState("");
   const [maxScore, setMaxScore] = useState("100");
@@ -165,6 +175,13 @@ export default function AssessmentsClient() {
   // Roster + marks
   const [students, setStudents] = useState<StudentRow[]>([]);
   const [marks, setMarks] = useState<Record<string, string>>({});
+  // Snapshot of the marks as recorded in the database for the selected
+  // assessment — used to detect unsaved changes.
+  const [savedMarksSnapshot, setSavedMarksSnapshot] = useState<
+    Record<string, string>
+  >({});
+  // All mark rows for the selected class's assessments (history stats).
+  const [classMarkRows, setClassMarkRows] = useState<ClassMarkRow[]>([]);
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState("");
   const [saveNotice, setSaveNotice] = useState("");
@@ -248,8 +265,8 @@ export default function AssessmentsClient() {
   }, []);
 
   const loadAssessments = useCallback(
-    async (activeClassId: string) => {
-      const { data, error } = await supabase
+    async (activeClassId: string, options?: { autoSelect?: boolean }) => {
+      const assessmentsResult = await supabase
         .from("assessments")
         .select(
           "id, class_id, title, max_score, question_pdf_url, assessment_date",
@@ -258,13 +275,36 @@ export default function AssessmentsClient() {
         .order("assessment_date", { ascending: false })
         .order("created_at", { ascending: false });
 
-      if (error) {
+      if (assessmentsResult.error) {
         setLogError("We couldn’t load the logged quizzes for this class.");
         setAssessments([]);
+        setClassMarkRows([]);
         return;
       }
 
-      setAssessments((data ?? []) as AssessmentRow[]);
+      const rows = (assessmentsResult.data ?? []) as AssessmentRow[];
+      const ids = rows.map((row) => row.id);
+      let markRows: ClassMarkRow[] = [];
+      if (ids.length > 0) {
+        const { data, error } = await supabase
+          .from("assessment_marks")
+          .select("assessment_id, student_id, score")
+          .in("assessment_id", ids);
+        if (error) {
+          markRows = [];
+        } else {
+          markRows = (data ?? []) as ClassMarkRow[];
+        }
+      }
+
+      setClassMarkRows(markRows);
+      setAssessments(rows);
+
+      // On first load for a class, pre-select the most recent assessment so
+      // its recorded marks hydrate immediately.
+      if (options?.autoSelect && rows.length > 0 && !assessmentsRef.current.length) {
+        setSelectedAssessmentId((current) => current || rows[0].id);
+      }
     },
     [supabase],
   );
@@ -276,14 +316,22 @@ export default function AssessmentsClient() {
         setSelectedAssessmentId("");
         setStudents([]);
         setMarks({});
+        setSavedMarksSnapshot({});
+        setClassMarkRows([]);
       });
       return;
     }
     void Promise.resolve().then(() => {
       setSelectedAssessmentId("");
-      void loadAssessments(classId);
+      setAssessments([]);
+      assessmentsRef.current = [];
+      void loadAssessments(classId, { autoSelect: true });
     });
   }, [classId, loadAssessments]);
+
+  useEffect(() => {
+    assessmentsRef.current = assessments;
+  }, [assessments]);
 
   const loadRoster = useCallback(
     async (activeClassId: string, assessment: AssessmentRow | null) => {
@@ -305,6 +353,7 @@ export default function AssessmentsClient() {
         setSaveError("We couldn’t load the class roster just now. Please try again.");
         setStudents([]);
         setMarks({});
+        setSavedMarksSnapshot({});
         return;
       }
 
@@ -314,6 +363,8 @@ export default function AssessmentsClient() {
         markMap[row.student_id] = row.score === null ? "" : String(row.score);
       }
       setMarks(markMap);
+      // Snapshot the DB state so "Unsaved changes" detection is accurate.
+      setSavedMarksSnapshot({ ...markMap });
     },
     [supabase],
   );
@@ -322,18 +373,21 @@ export default function AssessmentsClient() {
     assessments.find((item) => item.id === selectedAssessmentId) ?? null;
 
   // Selecting an existing quiz switches the log bar into "editing" mode.
+  // Uses assessmentsRef instead of `assessments` so re-fetching the list
+  // (e.g. after saving the log) does not re-run and wipe unsaved mark edits.
   useEffect(() => {
     if (!classId) return;
     if (!selectedAssessmentId) {
       void Promise.resolve().then(() => {
         setStudents([]);
         setMarks({});
+        setSavedMarksSnapshot({});
         setExistingPdfUrl(null);
         setPdfFile(null);
       });
       return;
     }
-    const assessment = assessments.find(
+    const assessment = assessmentsRef.current.find(
       (item) => item.id === selectedAssessmentId,
     );
     if (!assessment) return;
@@ -345,7 +399,7 @@ export default function AssessmentsClient() {
       setPdfFile(null);
       void loadRoster(classId, assessment);
     });
-  }, [selectedAssessmentId, classId, assessments, loadRoster]);
+  }, [selectedAssessmentId, classId, loadRoster]);
 
   // Class changed without a selected quiz: still show the roster ready for
   // a new log entry.
@@ -432,7 +486,10 @@ export default function AssessmentsClient() {
       }
 
       setPdfFile(null);
-      await loadAssessments(classId);
+      // Re-fetch the list for the history section; the ref guard inside
+      // loadAssessments and the selection effect keep the current selection
+      // and any unsaved mark edits intact.
+      await loadAssessments(classId, { autoSelect: true });
       setSelectedAssessmentId(savedId);
       setSaveNotice("Log saved. Marks below save together when you click Save marks.");
     } catch (error) {
@@ -507,6 +564,8 @@ export default function AssessmentsClient() {
       setSaveNotice(
         `Marks saved for ${rows.length} student${rows.length === 1 ? "" : "s"}.`,
       );
+      setSavedMarksSnapshot({ ...marks });
+      void loadAssessments(classId);
     } catch (error) {
       setSaveError(
         error instanceof Error
@@ -518,7 +577,12 @@ export default function AssessmentsClient() {
     }
   }
 
-  function applyAiMatches(matched: AiMatch[]) {
+  /**
+   * Applies AI-extracted marks to the inputs and persists them straight to
+   * assessment_marks so nothing is lost on refresh. Falls back to a clear
+   * unsaved warning if the write fails.
+   */
+  async function applyAiMatches(matched: AiMatch[]) {
     setMarks((current) => {
       const next = { ...current };
       for (const item of matched) {
@@ -526,6 +590,55 @@ export default function AssessmentsClient() {
       }
       return next;
     });
+
+    if (!selectedAssessmentId) {
+      setSaveNotice("");
+      setSaveError(
+        "AI filled the inputs, but the log isn’t saved yet — click “Log quiz / exam” first, then Save marks.",
+      );
+      return;
+    }
+
+    setAiParsing(true);
+    setAiError("");
+    try {
+      const rows = matched.map((item) => ({
+        assessment_id: selectedAssessmentId,
+        student_id: item.studentId,
+        score: item.score,
+      }));
+      const { error } = await supabase
+        .from("assessment_marks")
+        .upsert(rows, { onConflict: "assessment_id,student_id" });
+      if (error) throw error;
+
+      // Keep the DB snapshot and history stats in sync.
+      setSavedMarksSnapshot((current) => ({
+        ...current,
+        ...Object.fromEntries(
+          matched.map((item) => [item.studentId, String(item.score)]),
+        ),
+      }));
+      setClassMarkRows((current) => {
+        const map = new Map(current.map((row) => [row.student_id + row.assessment_id, row]));
+        for (const item of matched) {
+          map.set(item.studentId + selectedAssessmentId, {
+            assessment_id: selectedAssessmentId,
+            student_id: item.studentId,
+            score: item.score,
+          });
+        }
+        return [...map.values()];
+      });
+    } catch (error) {
+      setAiError(
+        error instanceof Error
+          ? error.message
+          : "We couldn’t auto-save the AI marks. Click Save marks below so they are not lost.",
+      );
+    } finally {
+      setAiParsing(false);
+    }
   }
 
   /** Fills the AI textarea with realistic sample marks for the current roster. */
@@ -677,6 +790,9 @@ export default function AssessmentsClient() {
         );
         return next;
       });
+      setClassMarkRows((prev) =>
+        prev.filter((row) => row.assessment_id !== assessment.id),
+      );
     } catch (error) {
       setLogError(
         error instanceof Error
@@ -689,6 +805,61 @@ export default function AssessmentsClient() {
   }
 
   const selectedClassName = classes.find((item) => item.id === classId)?.name;
+
+  /** Switches to a blank new log entry (deselects any assessment). */
+  function handleNewAssessment() {
+    setSelectedAssessmentId("");
+    setTitle("");
+    setMaxScore("100");
+    setAssessmentDate(new Date().toISOString().slice(0, 10));
+    setExistingPdfUrl(null);
+    setPdfFile(null);
+    setMarks({});
+    setSavedMarksSnapshot({});
+    setSaveNotice("");
+    setSaveError("");
+    setLogError("");
+  }
+
+  /** Marks recorded in the DB for the selected assessment. */
+  const savedCount = students.filter(
+    (student) =>
+      (savedMarksSnapshot[student.id] ?? "").trim() !== "" &&
+      attendanceMap[student.id] !== "absent",
+  ).length;
+  const hasUnsavedChanges =
+    selectedAssessmentId !== "" &&
+    (saving
+      ? false
+      : students.some(
+          (student) =>
+            (marks[student.id] ?? "").trim() !==
+            (savedMarksSnapshot[student.id] ?? "").trim(),
+        ));
+
+  /** Marked count + class average for every assessment card in the history. */
+  const assessmentStats = new Map(
+    assessments.map((assessment) => {
+      const rows = classMarkRows.filter(
+        (row) => row.assessment_id === assessment.id,
+      );
+      const scores = rows
+        .map((row) => row.score)
+        .filter((score): score is number => score !== null);
+      const total = scores.reduce((sum, score) => sum + score, 0);
+      const average =
+        scores.length > 0 && assessment.max_score > 0
+          ? Math.round((total / scores.length / assessment.max_score) * 100)
+          : null;
+      return [
+        assessment.id,
+        {
+          marked: scores.length,
+          average,
+        },
+      ];
+    }),
+  );
 
   if (loading) {
     return (
@@ -775,6 +946,80 @@ export default function AssessmentsClient() {
 
       {classId && (
         <>
+          {assessments.length > 0 && (
+            <section aria-label="Quiz & exam history" className="mb-6">
+              <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
+                <h2 className="text-base font-bold text-stone-800">
+                  Quiz &amp; Exam History
+                </h2>
+                <button
+                  type="button"
+                  onClick={handleNewAssessment}
+                  className="inline-flex min-h-11 items-center gap-2 rounded-xl border border-teal-200 bg-teal-50 px-4 text-sm font-semibold text-teal-800 shadow-sm transition-colors hover:bg-teal-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-teal-600/40"
+                >
+                  <Plus className="h-4 w-4" aria-hidden="true" />
+                  New Quiz / Exam
+                </button>
+              </div>
+              <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
+                {assessments.map((assessment) => {
+                  const stats = assessmentStats.get(assessment.id);
+                  const isSelected = assessment.id === selectedAssessmentId;
+                  return (
+                    <button
+                      key={assessment.id}
+                      type="button"
+                      onClick={() => setSelectedAssessmentId(assessment.id)}
+                      aria-current={isSelected ? "true" : "false"}
+                      className={`group flex flex-col gap-2 rounded-2xl border p-4 text-left shadow-sm transition-all focus:outline-none focus-visible:ring-2 focus-visible:ring-teal-600/40 ${
+                        isSelected
+                          ? "border-teal-600 bg-teal-50 ring-1 ring-teal-600/30"
+                          : "border-stone-200 bg-white hover:border-teal-300 hover:bg-[#FAF9F6]"
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span
+                          className={`min-w-0 truncate text-sm font-bold ${
+                            isSelected ? "text-teal-900" : "text-stone-800"
+                          }`}
+                        >
+                          {assessment.title}
+                        </span>
+                        {assessment.question_pdf_url && (
+                          <FileText
+                            className="h-4 w-4 shrink-0 text-teal-700"
+                            aria-hidden="true"
+                          />
+                        )}
+                      </div>
+                      <p className="text-xs font-medium text-stone-500">
+                        {assessment.assessment_date} · out of{" "}
+                        {assessment.max_score}
+                      </p>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span
+                          className={`rounded-full px-2.5 py-1 text-xs font-semibold ${
+                            (stats?.marked ?? 0) > 0
+                              ? "bg-teal-100 text-teal-800"
+                              : "bg-stone-100 text-stone-500"
+                          }`}
+                        >
+                          {stats?.marked ?? 0}/{students.length || "–"} marked
+                        </span>
+                        {stats?.average !== null &&
+                          stats?.average !== undefined && (
+                            <span className="rounded-full bg-stone-100 px-2.5 py-1 text-xs font-semibold text-stone-600">
+                              Avg: {stats.average}%
+                            </span>
+                          )}
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            </section>
+          )}
+
           <PlannerCard className="mb-6 p-4 sm:p-5">
             <form onSubmit={handleSaveLog} className="space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1052,12 +1297,45 @@ export default function AssessmentsClient() {
                     );
                   })}
                 </ul>
-                <div className="flex justify-end border-t border-stone-200 px-4 py-3 sm:px-5">
+                <div className="flex flex-wrap items-center justify-between gap-2 border-t border-stone-200 px-4 py-3 sm:px-5">
+                  <div className="flex items-center gap-2">
+                    {selectedAssessmentId ? (
+                      hasUnsavedChanges ? (
+                        <span
+                          title="You have edits that are not saved to the database yet."
+                          className="inline-flex items-center gap-1.5 rounded-full border border-amber-200 bg-amber-50 px-3 py-1 text-xs font-semibold text-amber-800"
+                        >
+                          <span
+                            className="h-1.5 w-1.5 rounded-full bg-amber-500"
+                            aria-hidden="true"
+                          />
+                          Unsaved changes
+                        </span>
+                      ) : (
+                        <span className="inline-flex items-center gap-1.5 rounded-full border border-teal-200 bg-teal-50 px-3 py-1 text-xs font-semibold text-teal-800">
+                          <span
+                            className="h-1.5 w-1.5 rounded-full bg-teal-600"
+                            aria-hidden="true"
+                          />
+                          Saved in database · {savedCount}/
+                          {students.length} marked
+                        </span>
+                      )
+                    ) : (
+                      <span className="rounded-full border border-stone-200 bg-stone-100 px-3 py-1 text-xs font-semibold text-stone-500">
+                        Save the log first to record marks
+                      </span>
+                    )}
+                  </div>
                   <button
                     type="button"
                     onClick={handleSaveMarks}
                     disabled={saving || !selectedAssessmentId}
-                    className="inline-flex min-h-11 items-center gap-2 rounded-xl bg-teal-700 px-5 text-sm font-semibold text-white shadow-sm transition-colors hover:bg-teal-800 disabled:opacity-60 focus:outline-none focus-visible:ring-2 focus-visible:ring-teal-600/40"
+                    className={`inline-flex min-h-11 items-center gap-2 rounded-xl px-5 text-sm font-semibold shadow-sm transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-teal-600/40 disabled:opacity-60 ${
+                      hasUnsavedChanges
+                        ? "bg-teal-600 ring-2 ring-amber-300 ring-offset-1 hover:bg-teal-800"
+                        : "bg-teal-700 hover:bg-teal-800"
+                    }`}
                   >
                     {saving && (
                       <LoaderCircle
@@ -1223,10 +1501,10 @@ export default function AssessmentsClient() {
               <button
                 type="button"
                 onClick={() => {
-                  applyAiMatches(aiResult.matched);
+                  void applyAiMatches(aiResult.matched);
                   setAiDrawerOpen(false);
                   setSaveNotice(
-                    `AI filled ${aiResult.matched.length} mark${aiResult.matched.length === 1 ? "" : "s"} — review and click Save marks.`,
+                    `AI filled ${aiResult.matched.length} mark${aiResult.matched.length === 1 ? "" : "s"} and saved them to the database.`,
                   );
                 }}
                 className="inline-flex min-h-11 items-center gap-2 rounded-xl border border-teal-200 bg-teal-50 px-4 text-sm font-semibold text-teal-800 transition-colors hover:bg-teal-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-teal-600/40"
