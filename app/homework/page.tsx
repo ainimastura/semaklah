@@ -14,7 +14,7 @@ import {
 } from "lucide-react";
 import { createClient } from "@/lib/supabase";
 import { uploadClassPdf } from "@/lib/storage";
-import { fetchDailyAttendance, normalizeDate } from "@/lib/attendance";
+import { fetchDailyAttendance } from "@/lib/attendance";
 import PlannerCard from "@/components/ui/PlannerCard";
 import SlideOverDrawer from "@/components/ui/SlideOverDrawer";
 
@@ -90,6 +90,9 @@ export default function HomeworkPage() {
   const [attendance, setAttendance] = useState<Awaited<
     ReturnType<typeof fetchDailyAttendance>
   > | null>(null);
+
+  // Per-session toggle: allow recording late submissions for absent students
+  const [allowLateSubmissions, setAllowLateSubmissions] = useState(true);
 
   const attendanceMap: Record<string, boolean> = {};
   if (attendance?.logged) {
@@ -367,7 +370,7 @@ export default function HomeworkPage() {
   );
 
   function handleToggleSubmitted(studentId: string, submitted: boolean) {
-    if (attendanceMap[studentId]) return;
+    if (attendanceMap[studentId] && !allowLateSubmissions) return;
     // Unticking Submitted also unticks Complete (resets to 0 marks).
     const completed = submitted ? completedMap[studentId] : false;
     const prevSubmitted = submittedMap[studentId];
@@ -381,7 +384,7 @@ export default function HomeworkPage() {
   }
 
   function handleToggleCompleted(studentId: string, completed: boolean) {
-    if (attendanceMap[studentId]) return;
+    if (attendanceMap[studentId] && !allowLateSubmissions) return;
     // Ticking Complete forces Submitted on (awards 3 marks).
     const submitted = completed ? true : submittedMap[studentId];
     const prevSubmitted = submittedMap[studentId];
@@ -787,12 +790,46 @@ export default function HomeworkPage() {
                       No attendance logged for this date — all students enabled.
                     </p>
                   )}
-                  {selectedHomework.due_date && (
-                    <p className="border-b border-stone-100 bg-stone-50 px-5 py-2.5 text-xs font-medium text-stone-500">
-                      {attendance && attendance.logged
-                        ? `Attendance matched: ${attendance.presentCount} present, ${attendance.absentCount} absent for ${attendance.date}`
-                        : `No attendance record found in DB for ${normalizeDate(selectedHomework.due_date)}`}
-                    </p>
+                  {selectedHomework.due_date && attendance?.logged && (
+                    <div className="flex flex-wrap items-center justify-between gap-2 border-b border-stone-100 bg-stone-50 px-5 py-2.5">
+                      <p className="text-xs font-medium text-stone-500">
+                        Attendance matched: {attendance.presentCount} present,{" "}
+                        {attendance.absentCount} absent for {attendance.date}
+                      </p>
+                      <label className="flex cursor-pointer select-none items-center gap-2">
+                        <span
+                          className={`text-xs font-semibold ${
+                            allowLateSubmissions
+                              ? "text-[#0F766E]"
+                              : "text-stone-500"
+                          }`}
+                        >
+                          Allow late submissions (absent)
+                        </span>
+                        <button
+                          type="button"
+                          role="switch"
+                          aria-checked={allowLateSubmissions}
+                          aria-label="Allow late submissions for absent students"
+                          onClick={() =>
+                            setAllowLateSubmissions((v) => !v)
+                          }
+                          className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E]/40 ${
+                            allowLateSubmissions
+                              ? "bg-[#0F766E]"
+                              : "bg-stone-300"
+                          }`}
+                        >
+                          <span
+                            className={`inline-block h-3.5 w-3.5 rounded-full bg-white shadow-sm transition-transform ${
+                              allowLateSubmissions
+                                ? "translate-x-[17px]"
+                                : "translate-x-[3px]"
+                            }`}
+                          />
+                        </button>
+                      </label>
+                    </div>
                   )}
 
                   {students.length === 0 ? (
@@ -807,6 +844,11 @@ export default function HomeworkPage() {
                         const submitted = submittedMap[student.id];
                         const completed = completedMap[student.id];
                         const marks = submitted ? (completed ? 3 : 1) : 0;
+                        // Late = an absent student who still has a recorded
+                        // submission (only possible with the toggle ON).
+                        const late =
+                          absent && allowLateSubmissions && submitted;
+                        const locked = absent && !allowLateSubmissions;
                         return (
                           <div
                             key={student.id}
@@ -814,7 +856,9 @@ export default function HomeworkPage() {
                           >
                             <span
                               className={`min-w-0 flex-1 truncate text-sm font-medium ${
-                                absent ? "text-stone-400" : "text-stone-800"
+                                absent && !late
+                                  ? "text-stone-400"
+                                  : "text-stone-800"
                               }`}
                             >
                               {student.full_name}
@@ -827,7 +871,7 @@ export default function HomeworkPage() {
                             >
                               <button
                                 type="button"
-                                disabled={absent}
+                                disabled={locked}
                                 onClick={() =>
                                   handleToggleSubmitted(
                                     student.id,
@@ -846,7 +890,7 @@ export default function HomeworkPage() {
                               </button>
                               <button
                                 type="button"
-                                disabled={absent || !submitted}
+                                disabled={locked || !submitted}
                                 onClick={() =>
                                   handleToggleCompleted(
                                     student.id,
@@ -878,7 +922,12 @@ export default function HomeworkPage() {
                               {marks} {marks === 1 ? "pt" : "pts"}
                             </span>
 
-                            {absent && (
+                            {late && (
+                              <span className="rounded-full border border-amber-200 bg-amber-50 px-2 py-0.5 text-xs font-semibold text-amber-800">
+                                Absent · Late
+                              </span>
+                            )}
+                            {absent && !late && (
                               <span className="rounded-full bg-stone-200 px-2 py-0.5 text-xs font-semibold text-stone-500">
                                 Absent
                               </span>
