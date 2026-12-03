@@ -226,40 +226,78 @@ export default function MaterialsPage() {
       setLoadingClassData(true);
       setErrorMsg(null);
 
-      const { data, error } = await supabase
-        .from("teaching_materials")
-        .select(
-          "id, class_id, title, note, material_pdf_url, answer_pdf_url, created_at",
-        )
-        .eq("class_id", classId)
-        .order("created_at", { ascending: false });
-
-      if (error) {
-        setErrorMsg(error.message);
-        setMaterials([]);
-      } else {
-        const list = (data ?? []) as TeachingMaterial[];
-        setMaterials(list);
-        // Mark materials already assigned as homework for this class.
-        const { data: hwData, error: hwError } = await supabase
+      const [materialsRes, homeworksRes] = await Promise.all([
+        supabase
+          .from("teaching_materials")
+          .select(
+            "id, class_id, title, note, material_pdf_url, answer_pdf_url, created_at",
+          )
+          .eq("class_id", classId)
+          .order("created_at", { ascending: false }),
+        supabase
           .from("homeworks")
-          .select("pdf_url")
-          .eq("class_id", classId);
-        if (!hwError && hwData) {
-          const assignedUrls = new Set(
-            (hwData as { pdf_url: string | null }[])
-              .map((row) => row.pdf_url)
-              .filter((url): url is string => url !== null),
+          .select("id, title, pdf_url")
+          .eq("class_id", classId)
+          .order("created_at", { ascending: false }),
+      ]);
+
+      if (materialsRes.error) {
+        setErrorMsg(materialsRes.error.message);
+        setMaterials([]);
+        setLoadingClassData(false);
+        return;
+      }
+      if (homeworksRes.error) {
+        setErrorMsg(homeworksRes.error.message);
+      }
+
+      let list = (materialsRes.data ?? []) as TeachingMaterial[];
+      const homeworks = (homeworksRes.data ?? []) as {
+        id: string;
+        title: string;
+        pdf_url: string | null;
+      }[];
+      const assignedUrls = new Set(
+        homeworks
+          .map((hw) => hw.pdf_url)
+          .filter((url): url is string => url !== null),
+      );
+
+      // Backfill: mirror any homework PDF not yet in teaching_materials so
+      // PDFs uploaded on /homework also appear in this archive.
+      const knownUrls = new Set(list.map((m) => m.material_pdf_url));
+      const orphans = homeworks.filter(
+        (hw) => hw.pdf_url !== null && !knownUrls.has(hw.pdf_url),
+      );
+      if (orphans.length > 0) {
+        const rows = orphans.map((hw) => ({
+          class_id: classId,
+          title: hw.title,
+          note: "Homework",
+          material_pdf_url: hw.pdf_url,
+          answer_pdf_url: null,
+        }));
+        const { data: inserted, error: insertError } = await supabase
+          .from("teaching_materials")
+          .insert(rows)
+          .select(
+            "id, class_id, title, note, material_pdf_url, answer_pdf_url, created_at",
           );
-          setAssignedIds(
-            new Set(
-              list
-                .filter((m) => assignedUrls.has(m.material_pdf_url))
-                .map((m) => m.id),
-            ),
-          );
+        if (insertError) {
+          setErrorMsg(insertError.message);
+        } else if (inserted) {
+          list = [...(inserted as TeachingMaterial[]), ...list];
         }
       }
+
+      setMaterials(list);
+      setAssignedIds(
+        new Set(
+          list
+            .filter((m) => assignedUrls.has(m.material_pdf_url))
+            .map((m) => m.id),
+        ),
+      );
       setLoadingClassData(false);
     },
     [supabase],

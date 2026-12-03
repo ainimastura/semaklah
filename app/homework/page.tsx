@@ -334,6 +334,9 @@ export default function HomeworkPage() {
       if (data) {
         setHomeworks((prev) => [...prev, data]);
         setSelectedHomeworkId(data.id);
+        if (data.pdf_url) {
+          await ensureHomeworkMaterial(data.class_id, data.title, data.pdf_url);
+        }
       }
 
       setTitle("");
@@ -346,6 +349,38 @@ export default function HomeworkPage() {
       );
     } finally {
       setCreating(false);
+    }
+  }
+
+  /**
+   * Mirrors a homework PDF into teaching_materials so it also appears in the
+   * /materials archive (skips silently when a row already exists or the
+   * mirror write fails — the homework itself is already saved).
+   */
+  async function ensureHomeworkMaterial(
+    classId: string,
+    homeworkTitle: string,
+    pdfUrl: string,
+  ) {
+    try {
+      const { data: existing, error: checkError } = await supabase
+        .from("teaching_materials")
+        .select("id")
+        .eq("class_id", classId)
+        .eq("material_pdf_url", pdfUrl)
+        .limit(1);
+
+      if (checkError || (existing && existing.length > 0)) return;
+
+      await supabase.from("teaching_materials").insert({
+        class_id: classId,
+        title: homeworkTitle,
+        note: "Homework",
+        material_pdf_url: pdfUrl,
+        answer_pdf_url: null,
+      });
+    } catch {
+      // Non-fatal: the homework is saved; the material mirror is best-effort.
     }
   }
 
