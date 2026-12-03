@@ -2,15 +2,20 @@
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
+import Link from "next/link";
 import {
   AlertCircle,
-  ArrowUpRight,
+  CalendarCheck2,
   ChevronDown,
   ChevronUp,
+  ClipboardCheck,
+  ClipboardList,
   LoaderCircle,
+  MessageCircle,
   Plus,
   Sparkles,
   Trash2,
+  Trophy,
   Users,
   X,
 } from "lucide-react";
@@ -62,6 +67,67 @@ function getErrorMessage(body: unknown, fallback: string) {
   return fallback;
 }
 
+const SAMPLE_WHATSAPP_LIST = `Salam cikgu, ni senarai murid Science tahun ni 👇
+
+Sains Tingkatan 1:
+1 Bestari
+1. Aina Sofea binti Rahman
+2. Nur Aisyah binti Osman
+3. Daniel Aiman bin Ahmad Fauzi
+4. Muhammad Harith bin Rosli
+5. Kavitha a/p Selvam
+6. Amani binti Zulkifli
+
+2 Cekap
+1) Lim Wei Jie
+2) Tan Mei Ling
+3) Muhammad Aqil bin Bakar
+4. Sarala a/p Muthu
+5) Khoo Zi Yang
+
+Matematik KSSM — Tingkatan 2
+2 Amanah
+1. Ahmad Zharif bin Azlan
+2. Puteri Nur Alia binti Kamarudin
+3. Viknesh a/l Anbarasan
+4. Wong Hui Ying
+5. Farid Irfan bin Che Hassan
+6. Nur Danial bin Sulaiman
+
+2 Bakti
+3. Thivya a/p Raj
+4. Muhammad Irfan Danish bin Yusof
+1. Alya Maisara binti Hamid
+2. Raman a/l Chander
+
+Bahasa Melayu 3 Dinamik
+1. Siti Nurhaliza binti Salleh
+2. Praveen a/l Kumaran
+3. Amir Hakim bin Shahadan
+4. Chong Xin Yi
+5. Nur Ain Sofiya binti Abdullah
+6. Gobind Raj s/o Param
+
+sains tingkatan 3 - 3 Harapan
+1. Ilhan Afiq bin Daud
+2. Thanusha a/p Muniandy
+3. Muhammad Asyraf bin Ismail
+4. Lee Jia Xuan
+5. Nur Syafinaz binti Rahim
+
+3 Iltizam
+1) Arvind a/l Selvaraj
+2) Muhammad Zulhilmi bin Zaini
+3. Tan Hui Min
+4. Balqis binti Nasir`;
+
+const QUICK_ACTIONS = [
+  { href: "/homework", label: "Homework", icon: ClipboardList },
+  { href: "/attendance", label: "Attendance", icon: CalendarCheck2 },
+  { href: "/assessments", label: "Quiz & Exam", icon: ClipboardCheck },
+  { href: "/ranking", label: "Rank & TP", icon: Trophy },
+];
+
 export default function Home() {
   const router = useRouter();
   const supabase = useMemo(() => createClient(), []);
@@ -74,6 +140,8 @@ export default function Home() {
   const [studentErrors, setStudentErrors] = useState<Record<string, string>>({});
   const [savingClassId, setSavingClassId] = useState<string | null>(null);
   const [deletingStudentId, setDeletingStudentId] = useState<string | null>(null);
+  const [deletingClassId, setDeletingClassId] = useState<string | null>(null);
+  const [deletingSubjectId, setDeletingSubjectId] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [fetchError, setFetchError] = useState("");
   const [drawerOpen, setDrawerOpen] = useState(false);
@@ -109,6 +177,105 @@ export default function Home() {
       else next.add(classId);
       return next;
     });
+  }
+
+  async function deleteClass(cls: ClassRow, subjectName: string) {
+    const studentCount = cls.students.length;
+    const message =
+      studentCount > 0
+        ? `Delete class ${cls.name} from ${subjectName}? This will also delete its ${studentCount} student${studentCount > 1 ? "s" : ""} and all their records. This can’t be undone.`
+        : `Delete class ${cls.name} from ${subjectName}? This can’t be undone.`;
+    if (!window.confirm(message)) return;
+
+    setDeletingClassId(cls.id);
+    setFetchError("");
+    try {
+      const { data, error } = await supabase
+        .from("classes")
+        .delete()
+        .eq("id", cls.id)
+        .select("id")
+        .maybeSingle();
+
+      if (error || !data) {
+        setFetchError(
+          error
+            ? `We couldn’t delete this class: ${error.message}`
+            : "This class wasn’t deleted. Please refresh and try again.",
+        );
+        return;
+      }
+
+      setExpandedClassIds((current) => {
+        if (!current.has(cls.id)) return current;
+        const next = new Set(current);
+        next.delete(cls.id);
+        return next;
+      });
+      setSubjects((current) =>
+        current.map((subject) => ({
+          ...subject,
+          forms: subject.forms
+            .map((form) => ({
+              ...form,
+              classes: form.classes.filter((item) => item.id !== cls.id),
+            }))
+            .filter((form) => form.classes.length > 0),
+        })),
+      );
+    } catch (error) {
+      setFetchError(
+        error instanceof Error
+          ? `We couldn’t delete this class: ${error.message}`
+          : "We couldn’t delete this class. Please try again.",
+      );
+    } finally {
+      setDeletingClassId(null);
+    }
+  }
+
+  async function deleteSubject(subject: SubjectRow) {
+    const classCount = subject.forms.reduce(
+      (total, form) => total + form.classes.length,
+      0,
+    );
+    const message =
+      classCount > 0
+        ? `Delete subject ${subject.name} and its ${classCount} class${classCount > 1 ? "es" : ""}? All students and their records under this subject will be deleted. This can’t be undone.`
+        : `Delete subject ${subject.name}? This can’t be undone.`;
+    if (!window.confirm(message)) return;
+
+    setDeletingSubjectId(subject.id);
+    setFetchError("");
+    try {
+      const { data, error } = await supabase
+        .from("subjects")
+        .delete()
+        .eq("id", subject.id)
+        .select("id")
+        .maybeSingle();
+
+      if (error || !data) {
+        setFetchError(
+          error
+            ? `We couldn’t delete this subject: ${error.message}`
+            : "This subject wasn’t deleted. Please refresh and try again.",
+        );
+        return;
+      }
+
+      setSubjects((current) =>
+        current.filter((item) => item.id !== subject.id),
+      );
+    } catch (error) {
+      setFetchError(
+        error instanceof Error
+          ? `We couldn’t delete this subject: ${error.message}`
+          : "We couldn’t delete this subject. Please try again.",
+      );
+    } finally {
+      setDeletingSubjectId(null);
+    }
   }
 
   async function addStudent(classId: string) {
@@ -404,6 +571,32 @@ export default function Home() {
         </button>
       </div>
 
+      <section aria-labelledby="quick-actions-heading" className="mb-8">
+        <h2
+          id="quick-actions-heading"
+          className="mb-3 text-sm font-semibold text-stone-500"
+        >
+          Quick actions
+        </h2>
+        <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+          {QUICK_ACTIONS.map((action) => {
+            const Icon = action.icon;
+            return (
+              <Link
+                key={action.href}
+                href={action.href}
+                className="flex min-h-20 flex-col justify-center gap-1.5 rounded-2xl border border-stone-200 bg-white p-3 text-stone-900 shadow-sm transition hover:border-teal-300 hover:bg-teal-50/50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-teal-700 sm:min-h-24"
+              >
+                <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-teal-50 text-teal-700">
+                  <Icon className="h-4.5 w-4.5" aria-hidden="true" />
+                </span>
+                <span className="text-sm font-semibold">{action.label}</span>
+              </Link>
+            );
+          })}
+        </div>
+      </section>
+
       <section aria-labelledby="classes-heading">
         <div className="mb-4 flex items-end justify-between gap-4">
           <div>
@@ -489,10 +682,23 @@ export default function Home() {
                       {subject.name}
                     </h3>
                   </div>
-                  <ArrowUpRight
-                    className="h-5 w-5 text-stone-400"
-                    aria-hidden="true"
-                  />
+                  <button
+                    type="button"
+                    aria-label={`Delete subject ${subject.name}`}
+                    title={`Delete subject ${subject.name}`}
+                    disabled={deletingSubjectId === subject.id}
+                    onClick={() => void deleteSubject(subject)}
+                    className="flex h-11 w-11 shrink-0 items-center justify-center rounded-lg text-stone-500 transition hover:bg-rose-50 hover:text-rose-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-teal-700 disabled:cursor-wait disabled:opacity-50"
+                  >
+                    {deletingSubjectId === subject.id ? (
+                      <LoaderCircle
+                        className="h-5 w-5 animate-spin"
+                        aria-hidden="true"
+                      />
+                    ) : (
+                      <Trash2 className="h-5 w-5" aria-hidden="true" />
+                    )}
+                  </button>
                 </div>
                 <div className="space-y-5 p-4 sm:p-6">
                   {subject.forms.map((form) => (
@@ -504,43 +710,70 @@ export default function Home() {
                         {form.classes.map((cls) => {
                           const isExpanded = expandedClassIds.has(cls.id);
                           const isSaving = savingClassId === cls.id;
+                          const isDeletingClass = deletingClassId === cls.id;
 
                           return (
                             <PlannerCard
                               key={cls.id}
                               className="overflow-hidden"
                             >
-                              <button
-                                type="button"
-                                aria-expanded={isExpanded}
-                                aria-controls={`roster-${cls.id}`}
-                                onClick={() => toggleClass(cls.id)}
-                                className="flex min-h-16 w-full items-center justify-between gap-3 px-4 py-3 text-left transition hover:bg-teal-50/60 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-teal-700"
-                              >
-                                <span className="min-w-0">
-                                  <span className="block truncate font-semibold text-stone-900">
-                                    {cls.name}
+                              <div className="flex items-stretch">
+                                <button
+                                  type="button"
+                                  aria-expanded={isExpanded}
+                                  aria-controls={`roster-${cls.id}`}
+                                  onClick={() => toggleClass(cls.id)}
+                                  className="flex min-h-16 min-w-0 flex-1 items-center justify-between gap-3 px-4 py-3 text-left transition hover:bg-teal-50/60 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-teal-700"
+                                >
+                                  <span className="min-w-0">
+                                    <span className="block truncate font-semibold text-stone-900">
+                                      {cls.name}
+                                    </span>
+                                    <span className="mt-1 inline-flex items-center gap-1.5 text-xs font-medium text-stone-600">
+                                      <Users
+                                        className="h-3.5 w-3.5 text-emerald-600"
+                                        aria-hidden="true"
+                                      />
+                                      {cls.students.length} students
+                                    </span>
                                   </span>
-                                  <span className="mt-1 inline-flex items-center gap-1.5 text-xs font-medium text-stone-600">
-                                    <Users
-                                      className="h-3.5 w-3.5 text-emerald-600"
+                                  {isExpanded ? (
+                                    <ChevronUp
+                                      className="h-5 w-5 shrink-0 text-teal-700"
                                       aria-hidden="true"
                                     />
-                                    {cls.students.length} students
-                                  </span>
-                                </span>
-                                {isExpanded ? (
-                                  <ChevronUp
-                                    className="h-5 w-5 shrink-0 text-teal-700"
-                                    aria-hidden="true"
-                                  />
-                                ) : (
-                                  <ChevronDown
-                                    className="h-5 w-5 shrink-0 text-stone-500"
-                                    aria-hidden="true"
-                                  />
-                                )}
-                              </button>
+                                  ) : (
+                                    <ChevronDown
+                                      className="h-5 w-5 shrink-0 text-stone-500"
+                                      aria-hidden="true"
+                                    />
+                                  )}
+                                </button>
+                                <div className="flex shrink-0 items-center pr-1.5">
+                                  <button
+                                    type="button"
+                                    aria-label={`Delete class ${cls.name}`}
+                                    title={`Delete class ${cls.name}`}
+                                    disabled={isDeletingClass}
+                                    onClick={() =>
+                                      void deleteClass(cls, subject.name)
+                                    }
+                                    className="flex h-11 w-11 items-center justify-center rounded-lg text-stone-500 transition hover:bg-rose-50 hover:text-rose-700 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-teal-700 disabled:cursor-wait disabled:opacity-50"
+                                  >
+                                    {isDeletingClass ? (
+                                      <LoaderCircle
+                                        className="h-4 w-4 animate-spin"
+                                        aria-hidden="true"
+                                      />
+                                    ) : (
+                                      <Trash2
+                                        className="h-4 w-4"
+                                        aria-hidden="true"
+                                      />
+                                    )}
+                                  </button>
+                                </div>
+                              </div>
 
                               {isExpanded && (
                                 <div
@@ -710,6 +943,17 @@ export default function Home() {
                   >
                     Student list
                   </label>
+                  <div className="mb-2 flex justify-end">
+                    <button
+                      type="button"
+                      disabled={processing}
+                      onClick={() => setRawText(SAMPLE_WHATSAPP_LIST)}
+                      className="inline-flex min-h-10 items-center gap-2 rounded-lg border border-stone-300 bg-white px-3 py-2 text-xs font-semibold text-stone-600 transition hover:border-teal-300 hover:bg-teal-50/60 hover:text-teal-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-teal-700 disabled:cursor-not-allowed disabled:opacity-50"
+                    >
+                      <MessageCircle className="h-4 w-4" aria-hidden="true" />
+                      Fill Sample WhatsApp List
+                    </button>
+                  </div>
                   <textarea
                     id="student-list"
                     value={rawText}
