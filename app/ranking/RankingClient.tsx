@@ -9,6 +9,7 @@ import {
   Download,
   LoaderCircle,
   Lock,
+  Trash2,
   Trophy,
   Wand2,
 } from "lucide-react";
@@ -176,6 +177,7 @@ export default function RankingClient() {
 
   const [confirmingFinalize, setConfirmingFinalize] = useState(false);
   const [finalizing, setFinalizing] = useState(false);
+  const [deletingReportId, setDeletingReportId] = useState<string | null>(null);
   const [reports, setReports] = useState<FinalReportRow[]>([]);
   const [openReportId, setOpenReportId] = useState("");
   const [reportSort, setReportSort] = useState<"name" | "rank">("name");
@@ -649,6 +651,40 @@ export default function RankingClient() {
     }
   }
 
+  async function handleDeleteReport(report: FinalReportRow) {
+    if (
+      !window.confirm(
+        "Remove this saved final spread snapshot? Cancel / Confirm (OK)",
+      )
+    ) {
+      return;
+    }
+
+    setDeletingReportId(report.id);
+    setReportError("");
+    try {
+      const key = `semaklah-final-reports:${teacherId}:${classId}`;
+      const raw = window.localStorage.getItem(key);
+      const existing: FinalReportRow[] = raw ? JSON.parse(raw) : [];
+      const remaining = existing.filter((item) => item.id !== report.id);
+      window.localStorage.setItem(key, JSON.stringify(remaining));
+
+      const sorted = remaining.sort((a, b) =>
+        b.snapshot_at.localeCompare(a.snapshot_at),
+      );
+      setReports(sorted);
+      if (openReportId === report.id) {
+        setOpenReportId(sorted[0]?.id ?? "");
+      }
+    } catch {
+      setReportError(
+        "We couldn’t remove that snapshot from this device. Please try again.",
+      );
+    } finally {
+      setDeletingReportId(null);
+    }
+  }
+
   function downloadReportCsv(report: FinalReportRow) {
     const rows =
       reportSort === "name"
@@ -1088,7 +1124,7 @@ export default function RankingClient() {
                   return (
                     <PlannerCard
                       key={report.id}
-                      className={`p-4 transition-shadow ${
+                      className={`relative p-4 pr-12 transition-shadow ${
                         active ? "ring-2 ring-teal-600" : "hover:shadow-md"
                       }`}
                     >
@@ -1120,6 +1156,25 @@ export default function RankingClient() {
                         <span className="w-fit rounded-full bg-stone-100 px-2 py-0.5 text-[11px] font-semibold text-stone-500">
                           Saved on this device
                         </span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          void handleDeleteReport(report);
+                        }}
+                        disabled={deletingReportId === report.id}
+                        aria-label={`Delete saved spread from ${report.snapshot_date}`}
+                        className="absolute right-3 top-3 inline-flex h-8 w-8 items-center justify-center rounded-lg text-stone-400 transition-colors hover:bg-red-50 hover:text-red-600 focus:outline-none focus-visible:ring-2 focus-visible:ring-red-400/40 disabled:opacity-50"
+                      >
+                        {deletingReportId === report.id ? (
+                          <LoaderCircle
+                            className="h-4 w-4 animate-spin"
+                            aria-hidden="true"
+                          />
+                        ) : (
+                          <Trash2 className="h-4 w-4" aria-hidden="true" />
+                        )}
                       </button>
                     </PlannerCard>
                   );
