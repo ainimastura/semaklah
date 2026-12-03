@@ -21,6 +21,7 @@ import {
 } from "lucide-react";
 import { createClient } from "@/lib/supabase";
 import PlannerCard from "@/components/ui/PlannerCard";
+import Student360Drawer from "@/components/Student360Drawer";
 
 interface ClassDraft {
   name: string;
@@ -53,6 +54,14 @@ interface SubjectRow {
   id: string;
   name: string;
   forms: FormRow[];
+}
+
+interface AttentionEntry {
+  studentId: string;
+  studentName: string;
+  className: string;
+  subjectName: string;
+  reasons: string[];
 }
 
 function getErrorMessage(body: unknown, fallback: string) {
@@ -151,6 +160,16 @@ export default function Home() {
   const [setupStep, setSetupStep] = useState<"paste" | "preview">("paste");
   const [processing, setProcessing] = useState(false);
 
+  // Student 360° + Needs Attention
+  const [attention, setAttention] = useState<AttentionEntry[]>([]);
+  const [attentionLoading, setAttentionLoading] = useState(false);
+  const [student360, setStudent360] = useState<{
+    studentId: string;
+    studentName: string;
+    className: string;
+    subjectId: string;
+  } | null>(null);
+
   const loadSubjects = useCallback(async (id: string) => {
     setFetchError("");
     const { data, error } = await supabase
@@ -168,6 +187,179 @@ export default function Home() {
     }
 
     setSubjects((data ?? []) as SubjectRow[]);
+  }, [supabase]);
+
+  /**
+   * Scans existing records (zero new tables) and flags students who:
+   *   - have attendance below 80% (with at least 1 recorded session)
+   *   - have 2+ unsubmitted homeworks
+   *   - have a latest TP of TP1 or TP2
+   */
+  const loadAttention = useCallback(async (subjectsList: SubjectRow[]) => {
+    const classEntries = subjectsList.flatMap((subject) =>
+      subject.forms.flatMap((form) =>
+        form.classes.map((cls) => ({
+          classId: cls.id,
+          className: cls.name,
+          subjectId: subject.id,
+          subjectName: subject.name,
+          studentIds: cls.students.map((student) => student.id),
+          students: cls.students,
+        })),
+      ),
+    );
+    if (classEntries.length === 0) {
+      setAttention([]);
+      return;
+    }
+
+    setAttentionLoading(true);
+    try {
+      const allClassIds = classEntries.map((entry) => entry.classId);
+      const [hwRes, attSessRes, tpSessRes] = await Promise.all([
+        supabase
+          .from("homeworks")
+          .select("id, class_id")
+          .in("class_id", allClassIds),
+        supabase
+          .from("attendance_sessions")
+          .select("id, class_id")
+          .in("class_id", allClassIds),
+        supabase
+          .from("tp_sessions")
+          .select("id, class_id, log_date")
+          .in("class_id", allClassIds)
+          .order("log_date", { ascending: false }),
+      ]);
+
+      const hwIds = ((hwRes.data ?? []) as { id: string; class_id: string }[]).map((r) => r.id);
+      const attSessIds = ((attSessRes.data ?? []) as { id: string }[]).map((r) => r.id);
+      const tpSessIds = ((tpSessRes.data ?? []) as { id: string; class_id: string; log_date: string }[]).map((r) => r.id);
+
+      // Homework submissions for the class homework ids.
+      const hwSubPromise = hwIds.length
+        ? supabase
+            .from("homework_submissions")
+            .select("student_id, homework_id, marks_awarded, is_completed")
+            .in("homework_id", hwIds)
+        : Promise.resolve({ data: [] as { student_id: string; homework_id: string; marks_awarded: number | null; is_completed: boolean | null }[], error: null });
+      const attRecPromise = attSessIds.length
+        ? supabase
+            .from("attendance_records")
+            .select("student_id, session_id, is_present")
+            .in("session_id", attSessIds)
+        : Promise.resolve({ data: [] as { student_id: string; session_id: string; is_present: boolean | null }[], error: null });
+      const tpRecPromise = tpSessIds.length
+        ? supabase
+            .from("tp_student_records")
+            .select("student_id, tp_session_id, tp_value")
+            .in("tp_session_id", tpSessIds)
+        : Promise.resolve({ data: [] as { student_id: string; tp_session_id: string; tp_value: number }[], error: null });
+
+      const [hwSubRes, attRecRes, tpRecRes] = await Promise.all([
+        hwSubPromise,
+        attRecPromise,
+        tpRecPromise,
+      ]);
+
+      if (hwSubRes.error || attRecRes.error || tpRecRes.error) {
+        setAttention([]);
+        setAttentionLoading(false);
+        return;
+      }
+
+      // Index per class.
+      const hwIdsByClass = new Map<string, Set<string>>();
+      for (const row of (hwRes.data ?? []) as { id: string; class_id: string }[]) {
+        const set = hwIdsByClass.get(row.class_id) ?? new Set<string>();
+        set.add(row.id);
+        hwIdsByClass.set(row.class_id, set);
+      }
+      const attSessIdsByClass = new Map<string, Set<string>>();
+      for (const row of (attSessRes.data ?? []) as { id: string; class_id: string }[]) {
+        const set = attSessIdsByClass.get(row.class_id) ?? new Set<string>();
+        set.add(row.id);
+        attSessIdsByClass.set(row.class_id, set);
+      }
+      const tpSessionOrder = new Map<string, number>();
+      (tpSessRes.data ?? []).forEach(
+        (row: { id: string; class_id: string; log_date: string }, index: number) => {
+          tpSessionOrder.set(row.id, index);
+        },
+      );
+      const tpSessClass = new Map<string, string>();
+      for (const row of (tpSessRes.data ?? []) as { id: string; class_id: string }[]) {
+        tpSessClass.set(row.id, row.class_id);
+      }
+
+      // Per student aggregates keyed by studentId.
+      const submittedHwByStudent = new Map<string, Set<string>>();
+      for (const row of hwSubRes.data ?? []) {
+        if ((row.marks_awarded ?? 0) >= 1 || row.is_completed) {
+          const set = submittedHwByStudent.get(row.student_id) ?? new Set<string>();
+          set.add(row.homework_id);
+          submittedHwByStudent.set(row.student_id, set);
+        }
+      }
+      const attByStudent = new Map<string, { present: number; total: number }>();
+      for (const row of attRecRes.data ?? []) {
+        const tally = attByStudent.get(row.student_id) ?? { present: 0, total: 0 };
+        tally.total += 1;
+        if (row.is_present === true) tally.present += 1;
+        attByStudent.set(row.student_id, tally);
+      }
+      const latestTpByStudent = new Map<string, number>();
+      for (const row of [...(tpRecRes.data ?? [])].sort(
+        (a, b) =>
+          (tpSessionOrder.get(a.tp_session_id) ?? 0) -
+          (tpSessionOrder.get(b.tp_session_id) ?? 0),
+      )) {
+        latestTpByStudent.set(row.student_id, row.tp_value);
+      }
+
+      const flagged: AttentionEntry[] = [];
+      for (const classEntry of classEntries) {
+        for (const student of classEntry.students) {
+          const reasons: string[] = [];
+
+          const tally = attByStudent.get(student.id);
+          if (tally && tally.total > 0) {
+            const rate = Math.round((tally.present / tally.total) * 100);
+            if (rate < 80) reasons.push(`${rate}% attendance`);
+          }
+
+          const classHwIds = hwIdsByClass.get(classEntry.classId);
+          if (classHwIds && classHwIds.size > 0) {
+            const submitted = submittedHwByStudent.get(student.id);
+            const missing = [...classHwIds].filter(
+              (hwId) => !submitted?.has(hwId),
+            ).length;
+            if (missing >= 2) reasons.push(`${missing} missing HW`);
+          }
+
+          const latestTp = latestTpByStudent.get(student.id);
+          if (latestTp === 1 || latestTp === 2) {
+            reasons.push(`TP${latestTp}`);
+          }
+
+          if (reasons.length > 0) {
+            flagged.push({
+              studentId: student.id,
+              studentName: student.full_name,
+              className: classEntry.className,
+              subjectName: classEntry.subjectName,
+              reasons,
+            });
+          }
+        }
+      }
+
+      flagged.sort((a, b) => b.reasons.length - a.reasons.length ||
+        a.studentName.localeCompare(b.studentName));
+      setAttention(flagged);
+    } finally {
+      setAttentionLoading(false);
+    }
   }, [supabase]);
 
   function toggleClass(classId: string) {
@@ -423,6 +615,15 @@ export default function Home() {
     };
   }, [loadSubjects, router, supabase]);
 
+  // Re-scan attention flags whenever the subject tree changes.
+  useEffect(() => {
+    if (subjects.length === 0) {
+      setAttention([]);
+      return;
+    }
+    void loadAttention(subjects);
+  }, [subjects, loadAttention]);
+
   function updateSubject(
     subjectIndex: number,
     update: (subject: SubjectDraft) => SubjectDraft,
@@ -596,6 +797,104 @@ export default function Home() {
           })}
         </div>
       </section>
+
+      {subjects.length > 0 && (
+        <section aria-labelledby="needs-attention-heading" className="mb-8">
+          <div className="mb-3 flex items-center justify-between gap-3">
+            <h2
+              id="needs-attention-heading"
+              className="text-sm font-semibold text-stone-500"
+            >
+              Needs attention
+            </h2>
+            <button
+              type="button"
+              onClick={() => void loadAttention(subjects)}
+              disabled={attentionLoading}
+              className="inline-flex min-h-9 items-center gap-1.5 rounded-lg border border-stone-300 bg-white px-2.5 text-xs font-semibold text-stone-500 transition hover:border-teal-300 hover:bg-teal-50/60 hover:text-teal-800 disabled:opacity-50"
+            >
+              {attentionLoading ? (
+                <LoaderCircle
+                  className="h-3.5 w-3.5 animate-spin"
+                  aria-hidden="true"
+                />
+              ) : (
+                <AlertCircle className="h-3.5 w-3.5" aria-hidden="true" />
+              )}
+              {attentionLoading ? "Checking…" : "Refresh"}
+            </button>
+          </div>
+          <PlannerCard className="p-4 sm:p-5">
+            {attentionLoading && attention.length === 0 ? (
+              <p className="flex items-center gap-2 py-2 text-sm text-stone-500">
+                <LoaderCircle
+                  className="h-4 w-4 animate-spin text-teal-700"
+                  aria-hidden="true"
+                />
+                Scanning your classes…
+              </p>
+            ) : attention.length === 0 ? (
+              <div className="flex items-center gap-3 py-2">
+                <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-teal-50 text-teal-700">
+                  <ClipboardCheck className="h-5 w-5" aria-hidden="true" />
+                </span>
+                <div>
+                  <p className="text-sm font-bold text-stone-900">
+                    All students on track
+                  </p>
+                  <p className="text-xs text-stone-500">
+                    No attendance, homework, or TP concerns detected.
+                  </p>
+                </div>
+              </div>
+            ) : (
+              <ul className="divide-y divide-stone-100">
+                {attention.map((entry) => (
+                  <li key={`${entry.studentId}-${entry.className}`}>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setStudent360({
+                          studentId: entry.studentId,
+                          studentName: entry.studentName,
+                          className: entry.className,
+                          subjectId: "",
+                        })
+                      }
+                      className="flex w-full flex-wrap items-center justify-between gap-2 rounded-xl px-2 py-2.5 text-left transition hover:bg-teal-50/50 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-teal-700 sm:px-3"
+                    >
+                      <span className="min-w-0">
+                        <span className="block truncate text-sm font-semibold text-stone-900">
+                          {entry.studentName}
+                        </span>
+                        <span className="text-xs text-stone-500">
+                          {entry.className} · {entry.subjectName}
+                        </span>
+                      </span>
+                      <span className="flex flex-wrap items-center gap-1.5">
+                        {entry.reasons.map((reason) => (
+                          <span
+                            key={reason}
+                            className={`rounded-full px-2.5 py-1 text-xs font-bold ${
+                              reason.startsWith("TP")
+                                ? "bg-amber-100 text-amber-800"
+                                : reason.endsWith("attendance")
+                                  ? "bg-rose-100 text-rose-700"
+                                  : "bg-orange-100 text-orange-800"
+                            }`}
+                          >
+                            {reason}
+                          </span>
+                        ))}
+                      </span>
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </PlannerCard>
+        </section>
+      )}
 
       <section aria-labelledby="classes-heading">
         <div className="mb-4 flex items-end justify-between gap-4">
@@ -790,9 +1089,21 @@ export default function Home() {
                                           key={student.id}
                                           className="flex min-h-12 items-center justify-between gap-3 px-3 py-1.5"
                                         >
-                                          <span className="min-w-0 truncate text-sm font-medium text-stone-800">
+                                          <button
+                                            type="button"
+                                            onClick={() =>
+                                              setStudent360({
+                                                studentId: student.id,
+                                                studentName: student.full_name,
+                                                className: cls.name,
+                                                subjectId: subject.id,
+                                              })
+                                            }
+                                            className="min-w-0 flex-1 truncate text-left text-sm font-medium text-stone-800 underline-offset-2 transition hover:text-teal-800 hover:underline focus-visible:outline-2 focus-visible:outline-teal-700"
+                                            title={`Open 360° view for ${student.full_name}`}
+                                          >
                                             {student.full_name}
-                                          </span>
+                                          </button>
                                           <button
                                             type="button"
                                             aria-label={`Remove ${student.full_name}`}
@@ -1165,6 +1476,14 @@ export default function Home() {
           </section>
         </div>
       )}
+
+      <Student360Drawer
+        studentId={student360?.studentId ?? null}
+        studentName={student360?.studentName ?? ""}
+        className={student360?.className ?? ""}
+        subjectId={student360?.subjectId || undefined}
+        onClose={() => setStudent360(null)}
+      />
     </div>
   );
 }

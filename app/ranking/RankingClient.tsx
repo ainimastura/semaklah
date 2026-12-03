@@ -18,6 +18,7 @@ import {
 } from "lucide-react";
 import PlannerCard from "@/components/ui/PlannerCard";
 import SlideOverDrawer from "@/components/ui/SlideOverDrawer";
+import Student360Drawer from "@/components/Student360Drawer";
 import { createClient } from "@/lib/supabase";
 import { fetchDailyAttendance } from "@/lib/attendance";
 
@@ -201,6 +202,14 @@ export default function RankingClient() {
   const [attendanceRates, setAttendanceRates] = useState<
     Record<string, number>
   >({});
+
+  // Student 360° drawer
+  const [student360, setStudent360] = useState<{
+    studentId: string;
+    studentName: string;
+    className: string;
+    subjectId: string;
+  } | null>(null);
 
   useEffect(() => {
     let active = true;
@@ -1150,9 +1159,23 @@ export default function RankingClient() {
                       {group.rank}
                       {group.entries.length > 1 ? "=" : ""}
                     </span>
-                    <span className="min-w-0 flex-1 truncate text-sm font-semibold text-stone-800">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setStudent360({
+                          studentId: entry.student.id,
+                          studentName: entry.student.full_name,
+                          className:
+                            scopedClasses.find((item) => item.id === entry.classId)
+                              ?.name ?? "",
+                          subjectId: selectedSubject?.id ?? "",
+                        })
+                      }
+                      className="min-w-0 flex-1 truncate text-left text-sm font-semibold text-stone-800 underline-offset-2 transition hover:text-teal-700 hover:underline focus-visible:outline-2 focus-visible:outline-teal-700"
+                      title={`Open 360° view for ${entry.student.full_name}`}
+                    >
                       {entry.student.full_name}
-                    </span>
+                    </button>
                     <div className="flex flex-wrap items-center gap-1.5">
                       <Badge
                         label="HW"
@@ -1573,6 +1596,15 @@ export default function RankingClient() {
           </div>
         </div>
       </SlideOverDrawer>
+
+      {/* Student 360° Drawer */}
+      <Student360Drawer
+        studentId={student360?.studentId ?? null}
+        studentName={student360?.studentName ?? ""}
+        className={student360?.className ?? ""}
+        subjectId={student360?.subjectId || undefined}
+        onClose={() => setStudent360(null)}
+      />
     </main>
   );
 }
