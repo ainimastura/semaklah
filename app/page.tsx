@@ -548,7 +548,7 @@ export default function Home() {
   }
 
   return (
-    <div className="mx-auto w-full max-w-5xl">
+    <div className="mx-auto w-full max-w-5xl pb-28 lg:pb-10">
       <div className="mb-8 rounded-3xl bg-teal-700 p-5 text-white shadow-sm sm:flex sm:items-center sm:justify-between sm:gap-6 sm:p-7">
         <div className="mb-4 sm:mb-0">
           <p className="mb-1 text-sm font-medium text-teal-100">

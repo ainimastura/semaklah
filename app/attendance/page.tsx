@@ -381,7 +381,7 @@ export default function AttendancePage() {
     const presentCount = students.filter((s) => presentMap[s.id]).length;
 
     return (
-        <div className="min-h-screen bg-[#FAF9F6] px-4 py-6 text-stone-800 sm:px-6 lg:px-8">
+        <div className="min-h-screen bg-[#FAF9F6] px-4 pb-28 pt-6 text-stone-800 sm:px-6 lg:px-8 lg:pb-10">
             <div className="mx-auto max-w-4xl space-y-6">
                 {/* Header */}
                 <div>
