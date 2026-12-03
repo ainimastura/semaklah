@@ -20,93 +20,181 @@ body {
 
 /* ===== Printable Hari Terbuka slip (Student 360° drawer) ===== */
 
-/* Only shown on paper: the report heading inside the drawer. */
-.print-only {
-  display: none;
+/* Base styling for the print-only slip (applies when printing; the element
+   is hidden on screen via Tailwind's `hidden print:block`). */
+.print-only-slip .print-slip-label {
+  display: block;
+  font-size: 8pt;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: #78716c;
+}
+
+.print-only-slip .print-slip-right {
+  text-align: right;
 }
 
 @media print {
   @page {
-    size: A4;
-    margin: 14mm;
+    size: A4 portrait;
+    margin: 12mm;
+  }
+
+  /* Hide everything in the app except the portaled print slip. */
+  body > *:not(.print-only-slip) {
+    display: none !important;
   }
 
   body {
-    background: #fff;
+    background: #ffffff !important;
   }
 
-  /* Hide the app shell: sticky header, desktop sidebar, mobile bottom nav. */
-  body > div > header,
-  body > div > div > aside,
-  body > div > div > main > nav {
-    display: none !important;
-  }
-
-  /* Hide the drawer backdrop and every interactive control. */
-  .no-print,
-  [aria-label="Close preview"],
-  [aria-label="Close drawer"],
-  [role="switch"],
-  [role="group"][aria-label="Subject filter"],
-  .student-360-print button {
-    display: none !important;
-  }
-
-  /* Dim the page content behind the drawer so only the slip prints. */
-  body > div > div > main > *:not([class*="fixed"]):not(nav) {
-    display: none !important;
-  }
-
-  /* Unpin the drawer overlay so the report flows as a normal document. */
-  .fixed.inset-0,
-  [role="dialog"] {
-    position: static !important;
+  /* The slip becomes a clean, normal document flow. */
+  .print-only-slip {
     display: block !important;
-    max-width: none !important;
+    position: static !important;
     width: 100% !important;
     height: auto !important;
-    max-height: none !important;
-    box-shadow: none !important;
-    border: 0 !important;
-    background: #fff !important;
-    inset: auto !important;
-    transform: none !important;
     overflow: visible !important;
-    z-index: auto !important;
-    backdrop-filter: none !important;
+    background: #ffffff !important;
+    color: #1c1917 !important;
+    padding: 16px !important;
   }
 
-  /* The scrollable drawer body becomes normal document flow. */
-  .student-360-print {
-    overflow: visible !important;
-    height: auto !important;
-    max-height: none !important;
-    padding: 0 !important;
-    background: #fff !important;
+  .print-only-slip .print-slip-header {
+    border-bottom: 2px solid #0f766e;
+    padding-bottom: 8px;
+    margin-bottom: 12px;
+    text-align: center;
+    break-inside: avoid;
   }
 
-  /* Show the report heading and force KPI cards into a tidy 4-up row. */
-  .print-only {
-    display: block;
-    margin-bottom: 4mm;
+  .print-only-slip .print-slip-title {
+    font-size: 18pt;
+    font-weight: 800;
+    color: #0f766e;
+    margin: 0;
   }
 
-  .student-360-print > .grid,
-  .student-360-print .grid {
-    display: grid !important;
-    grid-template-columns: repeat(4, 1fr) !important;
-    page-break-inside: avoid;
+  .print-only-slip .print-slip-subtitle {
+    font-size: 10pt;
+    font-weight: 600;
+    color: #44403c;
+    margin: 2px 0 0;
   }
 
-  /* Keep cards and sections from splitting across pages. */
-  .student-360-print section,
-  .student-360-print [class*="rounded-2xl"],
-  .student-360-print [class*="rounded-xl"] {
-    page-break-inside: avoid;
+  .print-only-slip .print-slip-meta {
+    display: grid;
+    grid-template-columns: 2fr 1fr 1fr 1fr;
+    gap: 10px;
+    margin-bottom: 14px;
+    break-inside: avoid;
   }
 
-  /* Compact typography for a single-page slip. */
-  .student-360-print {
+  .print-only-slip .print-slip-value {
     font-size: 11pt;
+    font-weight: 700;
+    color: #1c1917;
+    margin: 2px 0 0;
+  }
+
+  .print-only-slip .print-slip-kpis {
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 8px;
+    margin-bottom: 14px;
+    break-inside: avoid;
+  }
+
+  .print-only-slip .print-slip-kpi {
+    border: 1px solid #d6d3d1;
+    border-radius: 6px;
+    padding: 8px 10px;
+    break-inside: avoid;
+  }
+
+  .print-only-slip .print-slip-kpi-value {
+    font-size: 14pt;
+    font-weight: 800;
+    color: #0f766e;
+    margin: 2px 0 0;
+  }
+
+  .print-only-slip .print-slip-kpi-note {
+    font-size: 8pt;
+    color: #78716c;
+    margin: 1px 0 0;
+  }
+
+  .print-only-slip .print-slip-section {
+    margin-bottom: 12px;
+    break-inside: avoid;
+  }
+
+  .print-only-slip .print-slip-section-title {
+    font-size: 9pt;
+    font-weight: 800;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    color: #0f766e;
+    border-bottom: 1px solid #d6d3d1;
+    padding-bottom: 3px;
+    margin: 0 0 6px;
+  }
+
+  .print-only-slip .print-slip-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 9pt;
+  }
+
+  .print-only-slip .print-slip-table th {
+    text-align: left;
+    font-weight: 700;
+    color: #44403c;
+    border-bottom: 1px solid #a8a29e;
+    padding: 3px 6px;
+  }
+
+  .print-only-slip .print-slip-table td {
+    border-bottom: 1px solid #e7e5e4;
+    padding: 3px 6px;
+    color: #1c1917;
+  }
+
+  .print-only-slip .print-slip-empty {
+    font-size: 9pt;
+    color: #78716c;
+    font-style: italic;
+    margin: 0;
+  }
+
+  .print-only-slip .print-slip-absent {
+    font-size: 9pt;
+    color: #1c1917;
+    margin: 6px 0 0;
+  }
+
+  .print-only-slip .print-slip-signatures {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 40px;
+    margin-top: 28px;
+    break-inside: avoid;
+  }
+
+  .print-only-slip .print-slip-signature {
+    text-align: center;
+  }
+
+  .print-only-slip .print-slip-signature-line {
+    display: block;
+    border-top: 1px solid #1c1917;
+    margin-top: 34px;
+    padding-top: 4px;
+    width: 80%;
+    margin-left: auto;
+    margin-right: auto;
   }
 }

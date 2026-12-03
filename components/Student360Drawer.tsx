@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { AlertCircle, LoaderCircle, Printer } from "lucide-react";
 import SlideOverDrawer from "@/components/ui/SlideOverDrawer";
 import PlannerCard from "@/components/ui/PlannerCard";
@@ -444,14 +445,212 @@ export default function Student360Drawer({
     void load360(instance.studentId, instance.classId);
   }
 
+  /**
+   * Dedicated print-only slip, portaled straight into document.body so the
+   * @media print rules can hide everything else cleanly. Hidden on screen
+   * (Tailwind `hidden print:block`), visible only when printing.
+   */
+  const printSlip = open && typeof document !== "undefined" ? (
+    <div className="print-only-slip hidden print:block">
+      <div className="print-slip-header">
+        <h1 className="print-slip-title">Semaklah</h1>
+        <p className="print-slip-subtitle">
+          Laporan Kemajuan Murid · Hari Terbuka
+        </p>
+      </div>
+
+      <div className="print-slip-meta">
+        <div>
+          <span className="print-slip-label">Murid / Student</span>
+          <p className="print-slip-value">{studentName}</p>
+        </div>
+        <div>
+          <span className="print-slip-label">Kelas / Class</span>
+          <p className="print-slip-value">{activeInstance?.className || className}</p>
+        </div>
+        <div>
+          <span className="print-slip-label">Mata Pelajaran / Subject</span>
+          <p className="print-slip-value">
+            {activeInstance?.subjectName ||
+              distinctSubjects.find((s) => s.id === activeSubjectId)?.name ||
+              "–"}
+          </p>
+        </div>
+        <div>
+          <span className="print-slip-label">Tarikh Cetak / Print Date</span>
+          <p className="print-slip-value">{new Date().toLocaleDateString("en-GB")}</p>
+        </div>
+      </div>
+
+      {data && (
+        <>
+          <div className="print-slip-kpis">
+            <div className="print-slip-kpi">
+              <span className="print-slip-label">Kehadiran / Attendance</span>
+              <p className="print-slip-kpi-value">
+                {data.attendanceRate === null ? "–" : `${data.attendanceRate}%`}
+              </p>
+              <p className="print-slip-kpi-note">
+                {data.recordedSessions > 0
+                  ? `${data.presentCount}/${data.recordedSessions} sessions`
+                  : "No records"}
+              </p>
+            </div>
+            <div className="print-slip-kpi">
+              <span className="print-slip-label">Kerja Rumah / Homework</span>
+              <p className="print-slip-kpi-value">
+                {data.homeworkCompleted} / {data.homeworkTotal}
+              </p>
+              <p className="print-slip-kpi-note">{data.homeworkPoints} pts total</p>
+            </div>
+            <div className="print-slip-kpi">
+              <span className="print-slip-label">Purata Kuiz / Quiz Avg</span>
+              <p className="print-slip-kpi-value">
+                {data.quizAverage === null ? "–" : `${data.quizAverage}%`}
+              </p>
+              <p className="print-slip-kpi-note">
+                {data.quizCounted} assessment{data.quizCounted === 1 ? "" : "s"}
+              </p>
+            </div>
+            <div className="print-slip-kpi">
+              <span className="print-slip-label">TP Terkini / Latest TP</span>
+              <p className="print-slip-kpi-value">
+                {data.latestTp === null ? "–" : `TP${data.latestTp}`}
+              </p>
+              <p className="print-slip-kpi-note">
+                {data.tpHistory.length} record{data.tpHistory.length === 1 ? "" : "s"}
+              </p>
+            </div>
+          </div>
+
+          <section className="print-slip-section">
+            <h2 className="print-slip-section-title">
+              Sejarah Kuiz &amp; Peperiksaan / Quiz &amp; Exam History
+            </h2>
+            {data.assessmentHistory.length === 0 ? (
+              <p className="print-slip-empty">
+                No quizzes or exams recorded yet.
+              </p>
+            ) : (
+              <table className="print-slip-table">
+                <thead>
+                  <tr>
+                    <th>Assessment</th>
+                    <th>Date</th>
+                    <th className="print-slip-right">Mark / Max</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {data.assessmentHistory.map((row) => (
+                    <tr key={row.id}>
+                      <td>{row.title}</td>
+                      <td>{row.date}</td>
+                      <td className="print-slip-right">
+                        {row.score === null ? "–" : `${row.score} / ${row.maxScore}`}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
+          </section>
+
+          <section className="print-slip-section">
+            <h2 className="print-slip-section-title">
+              Kerja Rumah &amp; Kehadiran / Homework &amp; Attendance
+            </h2>
+            {data.homeworkStatuses.length === 0 && data.absentDates.length === 0 ? (
+              <p className="print-slip-empty">
+                No homework or attendance records yet.
+              </p>
+            ) : (
+              <>
+                <table className="print-slip-table">
+                  <thead>
+                    <tr>
+                      <th>Homework</th>
+                      <th>Due Date</th>
+                      <th className="print-slip-right">Status</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {data.homeworkStatuses.map((row) => (
+                      <tr key={row.id}>
+                        <td>{row.title}</td>
+                        <td>{row.dueDate ?? "–"}</td>
+                        <td className="print-slip-right">
+                          {row.status === "complete"
+                            ? "Complete"
+                            : row.status === "submitted"
+                              ? "Submitted"
+                              : "Missing"}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+                {data.absentDates.length > 0 && (
+                  <p className="print-slip-absent">
+                    <span className="print-slip-label">
+                      Tidak Hadir / Absent on:
+                    </span>{" "}
+                    {data.absentDates.join(", ")}
+                  </p>
+                )}
+              </>
+            )}
+          </section>
+
+          <section className="print-slip-section">
+            <h2 className="print-slip-section-title">
+              Rekod TP (TP1–TP6) / TP Log
+            </h2>
+            {data.tpHistory.length === 0 ? (
+              <p className="print-slip-empty">No TP records yet.</p>
+            ) : (
+              <table className="print-slip-table">
+                <thead>
+                  <tr>
+                    <th>Date</th>
+                    <th className="print-slip-right">TP Level</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {data.tpHistory.map((row) => (
+                    <tr key={`${row.date}-${row.tp}`}>
+                      <td>{row.date}</td>
+                      <td className="print-slip-right">TP{row.tp}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
+          </section>
+
+          <div className="print-slip-signatures">
+            <div className="print-slip-signature">
+              <span className="print-slip-label">Tandatangan Guru / Teacher</span>
+              <span className="print-slip-signature-line" />
+            </div>
+            <div className="print-slip-signature">
+              <span className="print-slip-label">
+                Tandatangan Ibu Bapa / Parent
+              </span>
+              <span className="print-slip-signature-line" />
+            </div>
+          </div>
+        </>
+      )}
+    </div>
+  ) : null;
+
   return (
-    <SlideOverDrawer open={open} onClose={onClose} title="Student 360°">
-      <div className="student-360-print flex h-full flex-col gap-4 p-5">
+    <>
+      {printSlip !== null && createPortal(printSlip, document.body)}
+      <SlideOverDrawer open={open} onClose={onClose} title="Student 360°">
+        <div className="flex h-full flex-col gap-4 p-5">
         <div className="flex items-start justify-between gap-3">
           <div>
-            <p className="print-only text-xs font-bold uppercase tracking-wide text-teal-700">
-              Laporan Kemajuan Murid · Hari Terbuka
-            </p>
             <h2 className="text-lg font-bold text-stone-900">{studentName}</h2>
             <p className="text-xs font-medium text-stone-500">
               {activeInstance?.className || className}
@@ -725,6 +924,7 @@ export default function Student360Drawer({
           </>
         )}
       </div>
-    </SlideOverDrawer>
+      </SlideOverDrawer>
+    </>
   );
 }
