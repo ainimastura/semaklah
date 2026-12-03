@@ -14,6 +14,11 @@ import PlannerCard from "@/components/ui/PlannerCard";
 import SlideOverDrawer from "@/components/ui/SlideOverDrawer";
 import { createClient } from "@/lib/supabase";
 import { uploadClassPdf } from "@/lib/storage";
+import {
+  fetchDailyAttendance,
+  normalizeDate,
+  type DailyAttendanceStatus,
+} from "@/lib/attendance";
 
 interface SubjectRow {
   id: string;
@@ -46,14 +51,6 @@ interface AiMatch {
   parsedName: string;
   score: number;
 }
-
-interface AttendanceSessionRow {
-  id: string;
-  class_id: string;
-  session_date: string;
-}
-
-type AttendanceStatus = "present" | "absent" | "unlogged";
 
 function Select({
   label,
@@ -175,9 +172,15 @@ export default function AssessmentsClient() {
   const [saveNotice, setSaveNotice] = useState("");
 
   // Attendance for the assessment date
-  const [attendanceMap, setAttendanceMap] = useState<
-    Record<string, AttendanceStatus>
-  >({});
+  const [attendance, setAttendance] = useState<DailyAttendanceStatus | null>(
+    null,
+  );
+
+  const attendanceMap: Record<string, "absent"> = {};
+  if (attendance?.logged) {
+    for (const id of attendance.absentIds) attendanceMap[id] = "absent";
+  }
+  const attendanceLogged = Boolean(attendance?.logged);
 
   // AI quick-fill
   const [aiDrawerOpen, setAiDrawerOpen] = useState(false);
@@ -345,62 +348,17 @@ export default function AssessmentsClient() {
   const currentMaxScore = Number(maxScore) || 0;
 
   const loadAttendance = useCallback(async () => {
-    if (!classId || !assessmentDate || students.length === 0) {
-      setAttendanceMap({});
+    if (!classId || !assessmentDate) {
+      setAttendance(null);
       return;
     }
-
-    const { data: sessionsData, error: sessionsError } = await supabase
-      .from("attendance_sessions")
-      .select("id, class_id, session_date")
-      .eq("class_id", classId)
-      .eq("session_date", assessmentDate);
-
-    if (sessionsError || !sessionsData || sessionsData.length === 0) {
-      setAttendanceMap({});
-      return;
-    }
-
-    const sessionIds = sessionsData.map((session) => session.id);
-    const { data: recordsData, error: recordsError } = await supabase
-      .from("attendance_records")
-      .select("student_id, is_present")
-      .in("session_id", sessionIds);
-
-    if (recordsError) {
-      setAttendanceMap({});
-      return;
-    }
-
-    const statusMap: Record<string, AttendanceStatus> = {};
-    const sessionIdsByStudent = new Map<string, string[]>();
-    for (const record of (recordsData ?? []) as {
-      student_id: string;
-      is_present: boolean | null;
-    }[]) {
-      const existing = sessionIdsByStudent.get(record.student_id) ?? [];
-      existing.push(record.is_present ? "present" : "absent");
-      sessionIdsByStudent.set(record.student_id, existing);
-    }
-    // Present wins when a student appears in multiple sessions that day.
-    for (const student of students) {
-      const statuses = sessionIdsByStudent.get(student.id);
-      if (!statuses || statuses.length === 0) continue;
-      statusMap[student.id] = statuses.includes("present")
-        ? "present"
-        : "absent";
-    }
-    setAttendanceMap(statusMap);
-  }, [supabase, classId, assessmentDate, students]);
+    const status = await fetchDailyAttendance(supabase, classId, assessmentDate);
+    setAttendance(status);
+  }, [supabase, classId, assessmentDate]);
 
   useEffect(() => {
     void loadAttendance();
   }, [loadAttendance]);
-
-  const attendanceLogged =
-    classId &&
-    assessmentDate &&
-    Object.keys(attendanceMap).length > 0;
 
   async function handleSaveLog(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -906,10 +864,11 @@ export default function AssessmentsClient() {
                 No attendance logged for this date — showing all students.
               </p>
             )}
-            {attendanceLogged && (
-              <p className="mb-3 text-xs font-medium text-stone-500">
-                Attendance loaded for {assessmentDate}: inputs are disabled for
-                students marked absent.
+            {students.length > 0 && assessmentDate && (
+              <p className="mb-3 rounded-xl border border-stone-200 bg-stone-50 px-4 py-2.5 text-xs font-medium text-stone-500">
+                {attendance?.logged
+                  ? `Attendance matched: ${attendance.presentCount} present, ${attendance.absentCount} absent for ${attendance.date}`
+                  : `No attendance record found in DB for ${normalizeDate(assessmentDate)}`}
               </p>
             )}
 

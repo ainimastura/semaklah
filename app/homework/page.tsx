@@ -13,8 +13,8 @@ import {
 } from "lucide-react";
 import { createClient } from "@/lib/supabase";
 import { uploadClassPdf } from "@/lib/storage";
+import { fetchDailyAttendance, normalizeDate } from "@/lib/attendance";
 import PlannerCard from "@/components/ui/PlannerCard";
-import TactileCheckRow from "@/components/ui/TactileCheckRow";
 import SlideOverDrawer from "@/components/ui/SlideOverDrawer";
 
 interface Subject {
@@ -65,6 +65,7 @@ export default function HomeworkPage() {
   const [students, setStudents] = useState<Student[]>([]);
   const [homeworks, setHomeworks] = useState<Homework[]>([]);
   const [selectedHomeworkId, setSelectedHomeworkId] = useState<string>("");
+  const [submittedMap, setSubmittedMap] = useState<Record<string, boolean>>({});
   const [completedMap, setCompletedMap] = useState<Record<string, boolean>>({});
 
   // Create homework form state
@@ -85,9 +86,15 @@ export default function HomeworkPage() {
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   // Attendance lock for the selected homework's due date
-  const [attendanceMap, setAttendanceMap] = useState<Record<string, boolean>>(
-    {},
-  );
+  const [attendance, setAttendance] = useState<Awaited<
+    ReturnType<typeof fetchDailyAttendance>
+  > | null>(null);
+
+  const attendanceMap: Record<string, boolean> = {};
+  if (attendance?.logged) {
+    for (const id of attendance.absentIds) attendanceMap[id] = true;
+  }
+  const attendanceLogged = Boolean(attendance?.logged);
 
   // 1. Authenticate, then load only the signed-in teacher's subjects
   useEffect(() => {
@@ -241,6 +248,7 @@ export default function HomeworkPage() {
   // 5. Load Submissions whenever Selected Homework changes
   useEffect(() => {
     if (!selectedHomeworkId) {
+      setSubmittedMap({});
       setCompletedMap({});
       return;
     }
@@ -248,18 +256,23 @@ export default function HomeworkPage() {
     async function loadSubmissions() {
       const { data, error } = await supabase
         .from("homework_submissions")
-        .select("student_id, is_completed")
+        .select("student_id, is_completed, marks_awarded")
         .eq("homework_id", selectedHomeworkId);
 
       if (!active) return;
       if (error) {
         setErrorMsg(error.message);
       } else {
-        const map: Record<string, boolean> = {};
+        const submitted: Record<string, boolean> = {};
+        const completed: Record<string, boolean> = {};
         for (const row of data ?? []) {
-          map[row.student_id] = Boolean(row.is_completed);
+          // The table has no submitted column: marks >= 1 implies submitted.
+          submitted[row.student_id] =
+            (row.marks_awarded ?? 0) >= 1 || Boolean(row.is_completed);
+          completed[row.student_id] = Boolean(row.is_completed);
         }
-        setCompletedMap(map);
+        setSubmittedMap(submitted);
+        setCompletedMap(completed);
       }
     }
     loadSubmissions();
@@ -313,32 +326,65 @@ export default function HomeworkPage() {
     }
   }
 
-  // Upsert student completion on tap (marks_awarded is auto-generated in Postgres)
-  const handleToggleStudent = useCallback(
-    async (studentId: string, checked: boolean) => {
+  // Two-tier automatic scoring:
+  //   not submitted          -> marks_awarded 0
+  //   submitted, incomplete  -> marks_awarded 1
+  //   submitted and complete -> marks_awarded 3
+  const saveSubmission = useCallback(
+    async (
+      studentId: string,
+      submitted: boolean,
+      completed: boolean,
+      revert: () => void,
+    ) => {
       if (!selectedHomeworkId) return;
-      if (attendanceMap[studentId]) return;
-
-      // Optimistic UI update
-      setCompletedMap((prev) => ({ ...prev, [studentId]: checked }));
-
+      const marks = submitted ? (completed ? 3 : 1) : 0;
+      // marks_awarded is a Postgres generated column (1 for submitted,
+      // 3 for submitted & complete) so it must not be written; only
+      // is_completed drives it.
       const { error } = await supabase.from("homework_submissions").upsert(
         {
           homework_id: selectedHomeworkId,
           student_id: studentId,
-          is_completed: checked,
+          is_completed: completed,
         },
         { onConflict: "homework_id,student_id" },
       );
-
       if (error) {
-        // Revert if DB fails
-        setCompletedMap((prev) => ({ ...prev, [studentId]: !checked }));
+        revert();
         setErrorMsg(`Could not save submission: ${error.message}`);
       }
     },
-    [selectedHomeworkId, attendanceMap, supabase],
+    [selectedHomeworkId, supabase],
   );
+
+  function handleToggleSubmitted(studentId: string, submitted: boolean) {
+    if (attendanceMap[studentId]) return;
+    // Unticking Submitted also unticks Complete (resets to 0 marks).
+    const completed = submitted ? completedMap[studentId] : false;
+    const prevSubmitted = submittedMap[studentId];
+    const prevCompleted = completedMap[studentId];
+    setSubmittedMap((prev) => ({ ...prev, [studentId]: submitted }));
+    setCompletedMap((prev) => ({ ...prev, [studentId]: completed }));
+    void saveSubmission(studentId, submitted, completed, () => {
+      setSubmittedMap((prev) => ({ ...prev, [studentId]: prevSubmitted }));
+      setCompletedMap((prev) => ({ ...prev, [studentId]: prevCompleted }));
+    });
+  }
+
+  function handleToggleCompleted(studentId: string, completed: boolean) {
+    if (attendanceMap[studentId]) return;
+    // Ticking Complete forces Submitted on (awards 3 marks).
+    const submitted = completed ? true : submittedMap[studentId];
+    const prevSubmitted = submittedMap[studentId];
+    const prevCompleted = completedMap[studentId];
+    setSubmittedMap((prev) => ({ ...prev, [studentId]: submitted }));
+    setCompletedMap((prev) => ({ ...prev, [studentId]: completed }));
+    void saveSubmission(studentId, submitted, completed, () => {
+      setSubmittedMap((prev) => ({ ...prev, [studentId]: prevSubmitted }));
+      setCompletedMap((prev) => ({ ...prev, [studentId]: prevCompleted }));
+    });
+  }
 
   const selectedHomework = homeworks.find((h) => h.id === selectedHomeworkId);
   const selectedHomeworkDate = selectedHomework?.due_date ?? "";
@@ -348,64 +394,26 @@ export default function HomeworkPage() {
     let active = true;
     async function loadAttendance() {
       if (!selectedClassId || !selectedHomeworkDate) {
-        setAttendanceMap({});
+        setAttendance(null);
         return;
       }
-
-      const { data: sessionsData, error: sessionsError } = await supabase
-        .from("attendance_sessions")
-        .select("id, class_id, session_date")
-        .eq("class_id", selectedClassId)
-        .eq("session_date", selectedHomeworkDate);
-
-      if (!active) return;
-      if (sessionsError || !sessionsData || sessionsData.length === 0) {
-        setAttendanceMap({});
-        return;
-      }
-
-      const sessionIds = sessionsData.map((s) => s.id);
-      const { data: recordsData, error: recordsError } = await supabase
-        .from("attendance_records")
-        .select("student_id, is_present")
-        .in("session_id", sessionIds);
-
-      if (!active) return;
-      if (recordsError) {
-        setAttendanceMap({});
-        return;
-      }
-
-      const statuses = new Map<string, boolean[]>();
-      for (const row of (recordsData ?? []) as {
-        student_id: string;
-        is_present: boolean | null;
-      }[]) {
-        const list = statuses.get(row.student_id) ?? [];
-        list.push(Boolean(row.is_present));
-        statuses.set(row.student_id, list);
-      }
-      const absentMap: Record<string, boolean> = {};
-      for (const student of students) {
-        const list = statuses.get(student.id);
-        if (!list || list.length === 0) continue;
-        // Present in any session that day counts as present.
-        absentMap[student.id] = !list.some(Boolean);
-      }
-      setAttendanceMap(absentMap);
+      const status = await fetchDailyAttendance(
+        supabase,
+        selectedClassId,
+        selectedHomeworkDate,
+      );
+      if (active) setAttendance(status);
     }
     loadAttendance();
     return () => {
       active = false;
     };
-  }, [selectedClassId, selectedHomeworkDate, students, supabase]);
-
-  const attendanceLogged =
-    Boolean(selectedClassId) &&
-    Boolean(selectedHomeworkDate) &&
-    Object.keys(attendanceMap).length > 0;
+  }, [selectedClassId, selectedHomeworkDate, supabase]);
 
   const completedCount = students.filter((s) => completedMap[s.id]).length;
+  const totalMarks = students.reduce((sum, student) => {
+    return sum + (submittedMap[student.id] ? (completedMap[student.id] ? 3 : 1) : 0);
+  }, 0);
 
   function openPdfPreview(hw: Homework) {
     setPreviewTitle(hw.title);
@@ -679,7 +687,8 @@ export default function HomeworkPage() {
                         {selectedHomework.title}
                       </h2>
                       <p className="text-xs text-stone-500">
-                        Tap a student to mark complete (+1 mark)
+                        Tap Submitted (+1) and Complete (+2) — score is
+                        calculated automatically
                       </p>
                     </div>
 
@@ -697,7 +706,8 @@ export default function HomeworkPage() {
 
                       <span className="inline-flex items-center gap-1.5 rounded-full bg-teal-50 px-3 py-1 text-xs font-bold text-[#0F766E] ring-1 ring-inset ring-teal-600/20">
                         <CheckCircle2 className="h-3.5 w-3.5" />
-                        {completedCount} / {students.length}
+                        {completedCount} / {students.length} complete ·{" "}
+                        {totalMarks} pts
                       </span>
                     </div>
                   </div>
@@ -705,6 +715,13 @@ export default function HomeworkPage() {
                   {selectedHomework.due_date && !attendanceLogged && (
                     <p className="border-b border-stone-100 bg-stone-50 px-5 py-2.5 text-xs font-medium text-stone-500">
                       No attendance logged for this date — all students enabled.
+                    </p>
+                  )}
+                  {selectedHomework.due_date && (
+                    <p className="border-b border-stone-100 bg-stone-50 px-5 py-2.5 text-xs font-medium text-stone-500">
+                      {attendance && attendance.logged
+                        ? `Attendance matched: ${attendance.presentCount} present, ${attendance.absentCount} absent for ${attendance.date}`
+                        : `No attendance record found in DB for ${normalizeDate(selectedHomework.due_date)}`}
                     </p>
                   )}
 
@@ -717,21 +734,82 @@ export default function HomeworkPage() {
                     <div className="divide-y divide-stone-100 p-2">
                       {students.map((student) => {
                         const absent = Boolean(attendanceMap[student.id]);
+                        const submitted = submittedMap[student.id];
+                        const completed = completedMap[student.id];
+                        const marks = submitted ? (completed ? 3 : 1) : 0;
                         return (
-                          <div key={student.id} className="relative">
-                            <div
-                              className={absent ? "pointer-events-none opacity-50" : ""}
-                              aria-disabled={absent}
+                          <div
+                            key={student.id}
+                            className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-xl px-2 py-2"
+                          >
+                            <span
+                              className={`min-w-0 flex-1 truncate text-sm font-medium ${
+                                absent ? "text-stone-400" : "text-stone-800"
+                              }`}
                             >
-                              <TactileCheckRow
-                                studentId={student.id}
-                                studentName={student.full_name}
-                                checked={Boolean(completedMap[student.id])}
-                                onToggle={handleToggleStudent}
-                              />
+                              {student.full_name}
+                            </span>
+
+                            <div
+                              role="group"
+                              aria-label={`Submission status for ${student.full_name}`}
+                              className="flex gap-1.5"
+                            >
+                              <button
+                                type="button"
+                                disabled={absent}
+                                onClick={() =>
+                                  handleToggleSubmitted(
+                                    student.id,
+                                    !submitted,
+                                  )
+                                }
+                                aria-pressed={submitted}
+                                aria-label={`Submitted for ${student.full_name}`}
+                                className={`inline-flex min-h-9 items-center gap-1 rounded-full px-3 py-1 text-xs font-semibold transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E]/40 disabled:cursor-not-allowed disabled:opacity-50 ${
+                                  submitted
+                                    ? "bg-[#0F766E] text-white shadow-sm"
+                                    : "bg-stone-100 text-stone-600 hover:bg-teal-50 hover:text-[#0F766E]"
+                                }`}
+                              >
+                                Submitted (+1)
+                              </button>
+                              <button
+                                type="button"
+                                disabled={absent || !submitted}
+                                onClick={() =>
+                                  handleToggleCompleted(
+                                    student.id,
+                                    !completed,
+                                  )
+                                }
+                                aria-pressed={completed}
+                                aria-label={`Complete for ${student.full_name}`}
+                                className={`inline-flex min-h-9 items-center gap-1 rounded-full px-3 py-1 text-xs font-semibold transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E]/40 disabled:cursor-not-allowed disabled:opacity-50 ${
+                                  completed
+                                    ? "bg-[#0F766E] text-white shadow-sm"
+                                    : "bg-stone-100 text-stone-600 hover:bg-teal-50 hover:text-[#0F766E]"
+                                }`}
+                              >
+                                Complete (+2)
+                              </button>
                             </div>
+
+                            <span
+                              className={`inline-flex min-w-14 items-center justify-center rounded-full px-2.5 py-1 text-xs font-bold ring-1 ring-inset ${
+                                marks === 3
+                                  ? "bg-teal-50 text-[#0F766E] ring-teal-600/20"
+                                  : marks === 1
+                                    ? "bg-amber-50 text-amber-800 ring-amber-600/20"
+                                    : "bg-stone-100 text-stone-500 ring-stone-300"
+                              }`}
+                              aria-label={`Score for ${student.full_name}: ${marks} ${marks === 1 ? "pt" : "pts"}`}
+                            >
+                              {marks} {marks === 1 ? "pt" : "pts"}
+                            </span>
+
                             {absent && (
-                              <span className="pointer-events-none absolute right-4 top-1/2 -translate-y-1/2 rounded-full bg-stone-200 px-2 py-0.5 text-xs font-semibold text-stone-500">
+                              <span className="rounded-full bg-stone-200 px-2 py-0.5 text-xs font-semibold text-stone-500">
                                 Absent
                               </span>
                             )}
