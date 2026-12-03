@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import Link from "next/link";
 import {
   AlertCircle,
+  BookMarked,
   CalendarCheck2,
   CalendarClock,
   CheckCircle2,
@@ -160,6 +161,7 @@ const QUICK_ACTIONS = [
   { href: "/homework", label: "Homework", icon: ClipboardList },
   { href: "/attendance", label: "Attendance", icon: CalendarCheck2 },
   { href: "/assessments", label: "Quiz & Exam", icon: ClipboardCheck },
+  { href: "/materials", label: "Materials", icon: BookMarked },
   { href: "/ranking", label: "Rank & TP", icon: Trophy },
 ];
 
@@ -1585,7 +1587,7 @@ export default function Home() {
         >
           Quick actions
         </h2>
-        <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+        <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
           {QUICK_ACTIONS.map((action) => {
             const Icon = action.icon;
             return (

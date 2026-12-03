@@ -4,6 +4,7 @@ import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import {
+  BookMarked,
   BookOpenCheck,
   CalendarCheck2,
   ClipboardCheck,
@@ -19,6 +20,7 @@ const navigation = [
   { href: "/homework", label: "Homework", icon: ClipboardList },
   { href: "/attendance", label: "Attendance", icon: CalendarCheck2 },
   { href: "/assessments", label: "Quiz & Exam", icon: ClipboardCheck },
+  { href: "/materials", label: "Materials", icon: BookMarked },
   { href: "/ranking", label: "Rank & TP", icon: Trophy },
 ];
 
