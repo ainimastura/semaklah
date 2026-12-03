@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { AlertCircle, LoaderCircle } from "lucide-react";
+import { AlertCircle, LoaderCircle, Printer } from "lucide-react";
 import SlideOverDrawer from "@/components/ui/SlideOverDrawer";
 import PlannerCard from "@/components/ui/PlannerCard";
 import { createClient } from "@/lib/supabase";
@@ -446,12 +446,27 @@ export default function Student360Drawer({
 
   return (
     <SlideOverDrawer open={open} onClose={onClose} title="Student 360°">
-      <div className="flex h-full flex-col gap-4 p-5">
-        <div>
-          <h2 className="text-lg font-bold text-stone-900">{studentName}</h2>
-          <p className="text-xs font-medium text-stone-500">
-            {activeInstance?.className || className}
-          </p>
+      <div className="student-360-print flex h-full flex-col gap-4 p-5">
+        <div className="flex items-start justify-between gap-3">
+          <div>
+            <p className="print-only text-xs font-bold uppercase tracking-wide text-teal-700">
+              Laporan Kemajuan Murid · Hari Terbuka
+            </p>
+            <h2 className="text-lg font-bold text-stone-900">{studentName}</h2>
+            <p className="text-xs font-medium text-stone-500">
+              {activeInstance?.className || className}
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => window.print()}
+            aria-label="Print or save this report as PDF"
+            title="Print / Save PDF"
+            className="no-print inline-flex min-h-10 shrink-0 items-center gap-1.5 rounded-xl border border-teal-200 bg-teal-50 px-3 text-xs font-semibold text-teal-800 shadow-sm transition-colors hover:bg-teal-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-teal-600/40"
+          >
+            <Printer className="h-4 w-4" aria-hidden="true" />
+            Print / Save PDF
+          </button>
         </div>
 
         {distinctSubjects.length > 1 && (

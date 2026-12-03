@@ -2,7 +2,7 @@
 
 import { FormEvent, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
-import { AlertCircle, BookOpenCheck, LoaderCircle } from "lucide-react";
+import { AlertCircle, BookOpenCheck, LoaderCircle, Sparkles } from "lucide-react";
 import PlannerCard from "@/components/ui/PlannerCard";
 import { createClient } from "@/lib/supabase";
 
@@ -89,6 +89,30 @@ export default function LoginPage() {
     setMode(nextMode);
     setErrorMessage("");
     setNotice("");
+  }
+
+  async function handleDemoSignIn() {
+    setPending(true);
+    setErrorMessage("");
+    setNotice("");
+
+    try {
+      const { error } = await supabase.auth.signInWithPassword({
+        email: process.env.NEXT_PUBLIC_DEMO_EMAIL || "demo@semaklah.my",
+        password: process.env.NEXT_PUBLIC_DEMO_PASSWORD || "SemaklahDemo2026!",
+      });
+      if (error) throw error;
+      router.replace("/");
+      router.refresh();
+    } catch (error) {
+      setErrorMessage(
+        friendlyAuthError(
+          error instanceof Error ? error.message : "Demo sign-in failed",
+        ),
+      );
+    } finally {
+      setPending(false);
+    }
   }
 
   return (
@@ -211,6 +235,33 @@ export default function LoginPage() {
                   : "Create teacher account"}
             </button>
           </form>
+
+          {/* Divider */}
+          <div className="my-6 flex items-center gap-3" aria-hidden="true">
+            <span className="h-px flex-1 bg-stone-200" />
+            <span className="text-xs font-semibold uppercase tracking-wide text-stone-400">
+              or
+            </span>
+            <span className="h-px flex-1 bg-stone-200" />
+          </div>
+
+          {/* Demo account sign-in */}
+          <button
+            type="button"
+            onClick={() => void handleDemoSignIn()}
+            disabled={pending}
+            className="inline-flex min-h-12 w-full items-center justify-center gap-2 rounded-xl border border-teal-200 bg-teal-50 px-4 py-3 text-sm font-bold text-teal-800 transition hover:bg-teal-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-teal-700 disabled:cursor-not-allowed disabled:opacity-60"
+          >
+            {pending ? (
+              <LoaderCircle className="h-4 w-4 animate-spin" aria-hidden="true" />
+            ) : (
+              <Sparkles className="h-4 w-4 text-teal-700" aria-hidden="true" />
+            )}
+            {pending ? "Signing in…" : "Sign in with Demo Account"}
+            <span className="rounded-full bg-white px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-teal-700 ring-1 ring-inset ring-teal-600/20">
+              Judge / Quick Demo
+            </span>
+          </button>
 
           <p className="mt-5 text-center text-xs leading-5 text-stone-500">
             Made with care for Malaysian teachers.

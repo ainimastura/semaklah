@@ -17,3 +17,96 @@ body {
   color: var(--foreground);
   font-family: Arial, Helvetica, sans-serif;
 }
+
+/* ===== Printable Hari Terbuka slip (Student 360° drawer) ===== */
+
+/* Only shown on paper: the report heading inside the drawer. */
+.print-only {
+  display: none;
+}
+
+@media print {
+  @page {
+    size: A4;
+    margin: 14mm;
+  }
+
+  body {
+    background: #fff;
+  }
+
+  /* Hide the app shell: sticky header, desktop sidebar, mobile bottom nav. */
+  body > div > header,
+  body > div > div > aside,
+  body > div > div > main > nav {
+    display: none !important;
+  }
+
+  /* Hide the drawer backdrop and every interactive control. */
+  .no-print,
+  [aria-label="Close preview"],
+  [aria-label="Close drawer"],
+  [role="switch"],
+  [role="group"][aria-label="Subject filter"],
+  .student-360-print button {
+    display: none !important;
+  }
+
+  /* Dim the page content behind the drawer so only the slip prints. */
+  body > div > div > main > *:not([class*="fixed"]):not(nav) {
+    display: none !important;
+  }
+
+  /* Unpin the drawer overlay so the report flows as a normal document. */
+  .fixed.inset-0,
+  [role="dialog"] {
+    position: static !important;
+    display: block !important;
+    max-width: none !important;
+    width: 100% !important;
+    height: auto !important;
+    max-height: none !important;
+    box-shadow: none !important;
+    border: 0 !important;
+    background: #fff !important;
+    inset: auto !important;
+    transform: none !important;
+    overflow: visible !important;
+    z-index: auto !important;
+    backdrop-filter: none !important;
+  }
+
+  /* The scrollable drawer body becomes normal document flow. */
+  .student-360-print {
+    overflow: visible !important;
+    height: auto !important;
+    max-height: none !important;
+    padding: 0 !important;
+    background: #fff !important;
+  }
+
+  /* Show the report heading and force KPI cards into a tidy 4-up row. */
+  .print-only {
+    display: block;
+    margin-bottom: 4mm;
+  }
+
+  .student-360-print > .grid,
+  .student-360-print .grid {
+    display: grid !important;
+    grid-template-columns: repeat(4, 1fr) !important;
+    page-break-inside: avoid;
+  }
+
+  /* Keep cards and sections from splitting across pages. */
+  .student-360-print section,
+  .student-360-print [class*="rounded-2xl"],
+  .student-360-print [class*="rounded-xl"] {
+    page-break-inside: avoid;
+  }
+
+  /* Compact typography for a single-page slip. */
+  .student-360-print {
+    font-size: 11pt;
+  }
+}
