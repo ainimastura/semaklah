@@ -139,8 +139,10 @@ export default function HomeworkPage() {
   // 2. Load Forms when Subject changes
   useEffect(() => {
     if (!selectedSubjectId) {
-      setForms([]);
-      setSelectedFormId("");
+      void Promise.resolve().then(() => {
+        setForms([]);
+        setSelectedFormId("");
+      });
       return;
     }
     let active = true;
@@ -169,8 +171,10 @@ export default function HomeworkPage() {
   // 3. Load Classes when Form changes
   useEffect(() => {
     if (!selectedFormId) {
-      setClasses([]);
-      setSelectedClassId("");
+      void Promise.resolve().then(() => {
+        setClasses([]);
+        setSelectedClassId("");
+      });
       return;
     }
     let active = true;
@@ -243,14 +247,18 @@ export default function HomeworkPage() {
   );
 
   useEffect(() => {
-    fetchClassData(selectedClassId);
+    void Promise.resolve().then(() => {
+      void fetchClassData(selectedClassId);
+    });
   }, [selectedClassId, fetchClassData]);
 
   // 5. Load Submissions whenever Selected Homework changes
   useEffect(() => {
     if (!selectedHomeworkId) {
-      setSubmittedMap({});
-      setCompletedMap({});
+      void Promise.resolve().then(() => {
+        setSubmittedMap({});
+        setCompletedMap({});
+      });
       return;
     }
     let active = true;
@@ -339,10 +347,9 @@ export default function HomeworkPage() {
       revert: () => void,
     ) => {
       if (!selectedHomeworkId) return;
-      const marks = submitted ? (completed ? 3 : 1) : 0;
-      // marks_awarded is a Postgres generated column (1 for submitted,
-      // 3 for submitted & complete) so it must not be written; only
-      // is_completed drives it.
+      // marks_awarded is a Postgres generated column (0 when not submitted,
+      // 1 for submitted, 3 for submitted & complete) so it must not be
+      // written; only is_completed drives it.
       const { error } = await supabase.from("homework_submissions").upsert(
         {
           homework_id: selectedHomeworkId,
@@ -446,6 +453,7 @@ export default function HomeworkPage() {
         supabase,
         selectedClassId,
         selectedHomeworkDate,
+        students.map((student) => student.id),
       );
       if (active) setAttendance(status);
     }
@@ -453,7 +461,7 @@ export default function HomeworkPage() {
     return () => {
       active = false;
     };
-  }, [selectedClassId, selectedHomeworkDate, supabase]);
+  }, [selectedClassId, selectedHomeworkDate, students, supabase]);
 
   const completedCount = students.filter((s) => completedMap[s.id]).length;
   const totalMarks = students.reduce((sum, student) => {

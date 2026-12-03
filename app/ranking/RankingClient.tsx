@@ -422,11 +422,15 @@ export default function RankingClient() {
   }, [supabase, scopedClassIds]);
 
   useEffect(() => {
-    void loadRanking();
+    void Promise.resolve().then(() => {
+      void loadRanking();
+    });
   }, [loadRanking]);
 
   useEffect(() => {
-    void loadTpValues();
+    void Promise.resolve().then(() => {
+      void loadTpValues();
+    });
   }, [loadTpValues]);
 
   /** Returns today's tp_session for the class, creating it when missing. */
@@ -585,7 +589,9 @@ export default function RankingClient() {
   }, [classId, teacherId]);
 
   useEffect(() => {
-    loadReports();
+    void Promise.resolve().then(() => {
+      loadReports();
+    });
   }, [loadReports]);
 
   const openReport = reports.find((report) => report.id === openReportId) ?? null;

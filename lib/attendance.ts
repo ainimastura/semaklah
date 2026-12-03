@@ -27,11 +27,15 @@ export function normalizeDate(date: string): string {
  * Mirrors app/attendance/page.tsx's storage model: attendance_sessions
  * (id, class_id, session_date) joined to attendance_records
  * (session_id, student_id, is_present boolean).
+ *
+ * `rosterStudentIds` lets students with no record in any session for the
+ * date count as absent (unchecked = absent, not missing).
  */
 export async function fetchDailyAttendance(
   supabase: SupabaseClient,
   classId: string,
   rawDate: string,
+  rosterStudentIds: string[] = [],
 ): Promise<DailyAttendanceStatus> {
   const date = normalizeDate(rawDate);
   const empty: DailyAttendanceStatus = {
@@ -74,11 +78,27 @@ export async function fetchDailyAttendance(
   const absentIds = new Set<string>();
   let presentCount = 0;
   let absentCount = 0;
-  for (const [studentId, values] of statuses) {
+
+  const resolveStatus = (studentId: string) => {
+    const values = statuses.get(studentId);
+    if (!values || values.length === 0) return false;
     // Present in any session that day counts as present.
-    if (values.some(Boolean)) {
+    return values.some(Boolean);
+  };
+
+  // Explicit records first.
+  for (const [studentId] of statuses) {
+    if (resolveStatus(studentId)) {
       presentCount += 1;
     } else {
+      absentIds.add(studentId);
+      absentCount += 1;
+    }
+  }
+
+  // Roster students with no record at all for the date are absent.
+  for (const studentId of rosterStudentIds) {
+    if (!statuses.has(studentId) && !absentIds.has(studentId)) {
       absentIds.add(studentId);
       absentCount += 1;
     }

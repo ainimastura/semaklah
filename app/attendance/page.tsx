@@ -82,8 +82,10 @@ export default function AttendancePage() {
     const [sessionDate, setSessionDate] = useState<string>("");
     const [sessionTime, setSessionTime] = useState<string>("");
     useEffect(() => {
-        setSessionDate(getTodayDateString());
-        setSessionTime(getCurrentTimeString());
+        void Promise.resolve().then(() => {
+            setSessionDate(getTodayDateString());
+            setSessionTime(getCurrentTimeString());
+        });
     }, []);
     const [creatingSession, setCreatingSession] = useState(false);
     const [markingAll, setMarkingAll] = useState(false);
@@ -135,8 +137,10 @@ export default function AttendancePage() {
     // 2. Load Forms when Subject changes
     useEffect(() => {
         if (!selectedSubjectId) {
-            setForms([]);
-            setSelectedFormId("");
+            void Promise.resolve().then(() => {
+                setForms([]);
+                setSelectedFormId("");
+            });
             return;
         }
         let active = true;
@@ -165,8 +169,10 @@ export default function AttendancePage() {
     // 3. Load Classes when Form changes
     useEffect(() => {
         if (!selectedFormId) {
-            setClasses([]);
-            setSelectedClassId("");
+            void Promise.resolve().then(() => {
+                setClasses([]);
+                setSelectedClassId("");
+            });
             return;
         }
         let active = true;
@@ -242,13 +248,17 @@ export default function AttendancePage() {
     );
 
     useEffect(() => {
-        fetchClassData(selectedClassId);
+        void Promise.resolve().then(() => {
+            void fetchClassData(selectedClassId);
+        });
     }, [selectedClassId, fetchClassData]);
 
     // 5. Load Attendance Records whenever Selected Session changes
     useEffect(() => {
         if (!selectedSessionId) {
-            setPresentMap({});
+            void Promise.resolve().then(() => {
+                setPresentMap({});
+            });
             return;
         }
         let active = true;
@@ -311,6 +321,26 @@ export default function AttendancePage() {
                 setSessions((prev) => [data, ...prev]);
                 setSelectedSessionId(data.id);
                 setPresentMap({});
+
+                // Seed every roster student as absent (is_present: false) so
+                // unchecked students are always explicitly represented.
+                const roster = students.map((student) => ({
+                    session_id: data.id,
+                    student_id: student.id,
+                    is_present: false,
+                }));
+                if (roster.length > 0) {
+                    const { error: seedError } = await supabase
+                        .from("attendance_records")
+                        .upsert(roster, {
+                            onConflict: "session_id,student_id",
+                        });
+                    if (seedError) {
+                        setErrorMsg(
+                            `Session created, but could not seed absent records: ${seedError.message}`,
+                        );
+                    }
+                }
             }
         } catch (err) {
             setErrorMsg(

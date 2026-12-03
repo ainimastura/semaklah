@@ -119,8 +119,6 @@ function matchScore(parsedName: string, studentName: string): number {
   const studentTokens = nameTokens(studentName);
   if (parsedTokens.length === 0 || studentTokens.length === 0) return 0;
 
-  const shortInLong =
-    parsedTokens.length <= studentTokens.length ? parsed : student;
   const longTokens =
     parsedTokens.length <= studentTokens.length ? studentTokens : parsedTokens;
   const shortTokens =
@@ -233,7 +231,10 @@ export default function AssessmentsClient() {
 
   useEffect(() => {
     if (!teacherId) return;
-    void loadSubjects().finally(() => setLoading(false));
+    void Promise.resolve().then(async () => {
+      await loadSubjects();
+      setLoading(false);
+    });
   }, [teacherId, loadSubjects]);
 
   const selectedSubject = subjects.find((subject) => subject.id === subjectId);
@@ -241,7 +242,9 @@ export default function AssessmentsClient() {
   const classes = selectedForm?.classes ?? [];
 
   useEffect(() => {
-    setAssessmentDate(new Date().toISOString().slice(0, 10));
+    void Promise.resolve().then(() => {
+      setAssessmentDate(new Date().toISOString().slice(0, 10));
+    });
   }, []);
 
   const loadAssessments = useCallback(
@@ -268,19 +271,22 @@ export default function AssessmentsClient() {
 
   useEffect(() => {
     if (!classId) {
-      setAssessments([]);
-      setSelectedAssessmentId("");
-      setStudents([]);
-      setMarks({});
+      void Promise.resolve().then(() => {
+        setAssessments([]);
+        setSelectedAssessmentId("");
+        setStudents([]);
+        setMarks({});
+      });
       return;
     }
-    setSelectedAssessmentId("");
-    void loadAssessments(classId);
+    void Promise.resolve().then(() => {
+      setSelectedAssessmentId("");
+      void loadAssessments(classId);
+    });
   }, [classId, loadAssessments]);
 
   const loadRoster = useCallback(
     async (activeClassId: string, assessment: AssessmentRow | null) => {
-      setSaveError("");
       const [studentsResult, marksResult] = await Promise.all([
         supabase
           .from("students")
@@ -319,29 +325,35 @@ export default function AssessmentsClient() {
   useEffect(() => {
     if (!classId) return;
     if (!selectedAssessmentId) {
-      setStudents([]);
-      setMarks({});
-      setExistingPdfUrl(null);
-      setPdfFile(null);
+      void Promise.resolve().then(() => {
+        setStudents([]);
+        setMarks({});
+        setExistingPdfUrl(null);
+        setPdfFile(null);
+      });
       return;
     }
     const assessment = assessments.find(
       (item) => item.id === selectedAssessmentId,
     );
     if (!assessment) return;
-    setTitle(assessment.title);
-    setMaxScore(String(assessment.max_score));
-    setAssessmentDate(assessment.assessment_date);
-    setExistingPdfUrl(assessment.question_pdf_url);
-    setPdfFile(null);
-    void loadRoster(classId, assessment);
+    void Promise.resolve().then(() => {
+      setTitle(assessment.title);
+      setMaxScore(String(assessment.max_score));
+      setAssessmentDate(assessment.assessment_date);
+      setExistingPdfUrl(assessment.question_pdf_url);
+      setPdfFile(null);
+      void loadRoster(classId, assessment);
+    });
   }, [selectedAssessmentId, classId, assessments, loadRoster]);
 
   // Class changed without a selected quiz: still show the roster ready for
   // a new log entry.
   useEffect(() => {
     if (classId && !selectedAssessmentId) {
-      void loadRoster(classId, null);
+      void Promise.resolve().then(() => {
+        void loadRoster(classId, null);
+      });
     }
   }, [classId, selectedAssessmentId, loadRoster]);
 
@@ -352,12 +364,19 @@ export default function AssessmentsClient() {
       setAttendance(null);
       return;
     }
-    const status = await fetchDailyAttendance(supabase, classId, assessmentDate);
+    const status = await fetchDailyAttendance(
+      supabase,
+      classId,
+      assessmentDate,
+      students.map((student) => student.id),
+    );
     setAttendance(status);
-  }, [supabase, classId, assessmentDate]);
+  }, [supabase, classId, assessmentDate, students]);
 
   useEffect(() => {
-    void loadAttendance();
+    void Promise.resolve().then(() => {
+      void loadAttendance();
+    });
   }, [loadAttendance]);
 
   async function handleSaveLog(event: FormEvent<HTMLFormElement>) {
