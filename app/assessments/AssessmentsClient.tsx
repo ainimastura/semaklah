@@ -602,6 +602,53 @@ export default function AssessmentsClient() {
     setDrawerOpen(true);
   }
 
+  const [deletingAssessmentId, setDeletingAssessmentId] = useState<
+    string | null
+  >(null);
+
+  async function handleDeleteAssessment(assessment: AssessmentRow) {
+    if (
+      !window.confirm(
+        `Delete this assessment and all its recorded student marks?\n\n"${assessment.title}" (${assessment.assessment_date}) — Cancel / Confirm (OK)`,
+      )
+    ) {
+      return;
+    }
+
+    setDeletingAssessmentId(assessment.id);
+    setLogError("");
+    setSaveError("");
+    try {
+      const { error: childError } = await supabase
+        .from("assessment_marks")
+        .delete()
+        .eq("assessment_id", assessment.id);
+      if (childError) throw childError;
+
+      const { error: parentError } = await supabase
+        .from("assessments")
+        .delete()
+        .eq("id", assessment.id);
+      if (parentError) throw parentError;
+
+      setAssessments((prev) => {
+        const next = prev.filter((item) => item.id !== assessment.id);
+        setSelectedAssessmentId((current) =>
+          current === assessment.id ? (next[0]?.id ?? "") : current,
+        );
+        return next;
+      });
+    } catch (error) {
+      setLogError(
+        error instanceof Error
+          ? error.message
+          : "We couldn’t delete that assessment. Please try again.",
+      );
+    } finally {
+      setDeletingAssessmentId(null);
+    }
+  }
+
   const selectedClassName = classes.find((item) => item.id === classId)?.name;
 
   if (loading) {
@@ -713,6 +760,27 @@ export default function AssessmentsClient() {
                       ))}
                     </select>
                   </label>
+                )}
+                {selectedAssessmentId && selectedAssessment && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void handleDeleteAssessment(selectedAssessment)
+                    }
+                    disabled={deletingAssessmentId === selectedAssessment.id}
+                    aria-label={`Delete assessment ${selectedAssessment.title}`}
+                    className="inline-flex min-h-9 shrink-0 items-center gap-1.5 rounded-lg border border-stone-300 bg-white px-2.5 text-xs font-semibold text-stone-500 transition-colors hover:border-red-200 hover:bg-red-50 hover:text-red-600 focus:outline-none focus-visible:ring-2 focus-visible:ring-red-400/40 disabled:opacity-50"
+                  >
+                    {deletingAssessmentId === selectedAssessment.id ? (
+                      <LoaderCircle
+                        className="h-3.5 w-3.5 animate-spin"
+                        aria-hidden="true"
+                      />
+                    ) : (
+                      <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                    )}
+                    Delete log
+                  </button>
                 )}
               </div>
 

@@ -9,6 +9,7 @@ import {
   FileText,
   Loader2,
   Plus,
+  Trash2,
   Upload,
 } from "lucide-react";
 import { createClient } from "@/lib/supabase";
@@ -386,6 +387,50 @@ export default function HomeworkPage() {
     });
   }
 
+  const [deletingHomeworkId, setDeletingHomeworkId] = useState<string | null>(
+    null,
+  );
+
+  async function handleDeleteHomework(hw: Homework) {
+    if (
+      !window.confirm(
+        `Delete this homework and all its student submission marks?\n\n"${hw.title}" — Cancel / Confirm (OK)`,
+      )
+    ) {
+      return;
+    }
+
+    setDeletingHomeworkId(hw.id);
+    setErrorMsg(null);
+    try {
+      const { error: childError } = await supabase
+        .from("homework_submissions")
+        .delete()
+        .eq("homework_id", hw.id);
+      if (childError) throw childError;
+
+      const { error: parentError } = await supabase
+        .from("homeworks")
+        .delete()
+        .eq("id", hw.id);
+      if (parentError) throw parentError;
+
+      setHomeworks((prev) => {
+        const next = prev.filter((item) => item.id !== hw.id);
+        setSelectedHomeworkId((current) =>
+          current === hw.id ? (next[0]?.id ?? "") : current,
+        );
+        return next;
+      });
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error ? err.message : "Failed to delete homework.",
+      );
+    } finally {
+      setDeletingHomeworkId(null);
+    }
+  }
+
   const selectedHomework = homeworks.find((h) => h.id === selectedHomeworkId);
   const selectedHomeworkDate = selectedHomework?.due_date ?? "";
 
@@ -671,6 +716,23 @@ export default function HomeworkPage() {
                           PDF
                         </button>
                       )}
+
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          void handleDeleteHomework(hw);
+                        }}
+                        disabled={deletingHomeworkId === hw.id}
+                        aria-label={`Delete homework ${hw.title}`}
+                        className="inline-flex shrink-0 items-center rounded-lg border border-stone-200 bg-white p-2 text-stone-400 transition-colors hover:border-red-200 hover:bg-red-50 hover:text-red-600 focus:outline-none focus-visible:ring-2 focus-visible:ring-red-400/40 disabled:opacity-50"
+                      >
+                        {deletingHomeworkId === hw.id ? (
+                          <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+                        ) : (
+                          <Trash2 className="h-4 w-4" aria-hidden="true" />
+                        )}
+                      </button>
                     </div>
                   </PlannerCard>
                 );
