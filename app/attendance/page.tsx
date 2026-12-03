@@ -13,6 +13,7 @@ import {
 import { createClient } from "@/lib/supabase";
 import PlannerCard from "@/components/ui/PlannerCard";
 import TactileCheckRow from "@/components/ui/TactileCheckRow";
+import { displayFormName } from "@/lib/formDisplay";
 
 interface Subject {
     id: string;
@@ -475,7 +476,12 @@ export default function AttendancePage() {
                                     )}
                                     {forms.map((form) => (
                                         <option key={form.id} value={form.id}>
-                                            {form.name}
+                                            {displayFormName(
+                                                form.name,
+                                                classes.find(
+                                                    (cls) => cls.form_id === form.id,
+                                                )?.name,
+                                            )}
                                         </option>
                                     ))}
                                 </select>

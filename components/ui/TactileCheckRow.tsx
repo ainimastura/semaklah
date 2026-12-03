@@ -97,7 +97,7 @@ export default function TactileCheckRow({
 
       <span
         className={`flex-1 truncate text-sm font-medium ${
-          isChecked ? "text-stone-400 line-through" : "text-stone-800"
+          isChecked ? "text-stone-900" : "text-stone-400 line-through"
         }`}
       >
         {studentName}

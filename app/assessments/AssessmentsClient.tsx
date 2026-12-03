@@ -20,6 +20,7 @@ import {
   normalizeDate,
   type DailyAttendanceStatus,
 } from "@/lib/attendance";
+import { displayFormName } from "@/lib/formDisplay";
 
 interface SubjectRow {
   id: string;
@@ -927,7 +928,10 @@ export default function AssessmentsClient() {
             placeholder="Choose a form"
             options={(selectedSubject?.forms ?? []).map((form) => ({
               value: form.id,
-              label: form.name,
+              label: displayFormName(
+                form.name,
+                form.classes[0]?.name,
+              ),
             }))}
           />
           <Select

@@ -16,6 +16,7 @@ import {
 } from "lucide-react";
 import { createClient } from "@/lib/supabase";
 import { uploadClassPdf } from "@/lib/storage";
+import { displayFormName } from "@/lib/formDisplay";
 import PlannerCard from "@/components/ui/PlannerCard";
 import SlideOverDrawer from "@/components/ui/SlideOverDrawer";
 
@@ -504,7 +505,10 @@ export default function MaterialsPage() {
                   )}
                   {forms.map((form) => (
                     <option key={form.id} value={form.id}>
-                      {form.name}
+                      {displayFormName(
+                        form.name,
+                        classes.find((cls) => cls.form_id === form.id)?.name,
+                      )}
                     </option>
                   ))}
                 </select>

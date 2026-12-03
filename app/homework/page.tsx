@@ -17,6 +17,7 @@ import {
 import { createClient } from "@/lib/supabase";
 import { uploadClassPdf } from "@/lib/storage";
 import { fetchDailyAttendance } from "@/lib/attendance";
+import { displayFormName } from "@/lib/formDisplay";
 import PlannerCard from "@/components/ui/PlannerCard";
 import SlideOverDrawer from "@/components/ui/SlideOverDrawer";
 
@@ -689,7 +690,10 @@ export default function HomeworkPage() {
                   )}
                   {forms.map((form) => (
                     <option key={form.id} value={form.id}>
-                      {form.name}
+                      {displayFormName(
+                        form.name,
+                        classes.find((cls) => cls.form_id === form.id)?.name,
+                      )}
                     </option>
                   ))}
                 </select>
