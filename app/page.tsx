@@ -12,6 +12,7 @@ import {
   ChevronUp,
   ClipboardCheck,
   ClipboardList,
+  Copy,
   LoaderCircle,
   MessageCircle,
   Plus,
@@ -23,6 +24,7 @@ import {
 } from "lucide-react";
 import { createClient } from "@/lib/supabase";
 import PlannerCard from "@/components/ui/PlannerCard";
+import SlideOverDrawer from "@/components/ui/SlideOverDrawer";
 import Student360Drawer from "@/components/Student360Drawer";
 
 interface ClassDraft {
@@ -203,6 +205,18 @@ export default function Home() {
   );
   const [quickLogSaving, setQuickLogSaving] = useState(false);
   const [quickLogNotice, setQuickLogNotice] = useState("");
+
+  // AI Guru Ganti & Pelan Intervensi drawer
+  const [briefDrawerOpen, setBriefDrawerOpen] = useState(false);
+  const [briefClassId, setBriefClassId] = useState("");
+  const [briefMode, setBriefMode] = useState<"guru_ganti" | "intervensi">(
+    "guru_ganti",
+  );
+  const [briefLang, setBriefLang] = useState<"bm" | "en">("bm");
+  const [briefLoading, setBriefLoading] = useState(false);
+  const [briefError, setBriefError] = useState("");
+  const [briefText, setBriefText] = useState<string | null>(null);
+  const [briefCopied, setBriefCopied] = useState(false);
 
   const loadSubjects = useCallback(async (id: string) => {
     setFetchError("");
@@ -562,6 +576,382 @@ export default function Home() {
     }
   }
 
+  /** Flat list of {classId, className, subjectId, subjectName, studentIds} for the brief drawer. */
+  const briefClasses = useMemo(
+    () =>
+      subjects.flatMap((subject) =>
+        subject.forms.flatMap((form) =>
+          form.classes.map((cls) => ({
+            classId: cls.id,
+            className: cls.name,
+            subjectId: subject.id,
+            subjectName: subject.name,
+            students: cls.students,
+          })),
+        ),
+      ),
+    [subjects],
+  );
+
+  interface BriefClassSnapshot {
+    className: string;
+    subjectName: string;
+    totalStudents: number;
+    attendanceRate: number | null;
+    activeHomeworks: {
+      title: string;
+      dueDate: string | null;
+      pendingCount: number;
+    }[];
+    quizAverage: number | null;
+    flaggedStudents: {
+      name: string;
+      attendanceRate: number | null;
+      missingHomeworks: number | null;
+      quizAverage: number | null;
+      latestTp: number | null;
+    }[];
+  }
+
+  /**
+   * Fetches the full class snapshot for the brief generator from existing
+   * tables (homeworks, homework_submissions, assessments, assessment_marks,
+   * attendance_sessions, attendance_records, tp_sessions, tp_student_records).
+   */
+  async function fetchBriefSnapshot(
+    classEntry: (typeof briefClasses)[number],
+  ): Promise<BriefClassSnapshot> {
+    const [hwRes, asmtRes, attSessRes, tpSessRes] = await Promise.all([
+      supabase
+        .from("homeworks")
+        .select("id, title, due_date")
+        .eq("class_id", classEntry.classId),
+      supabase
+        .from("assessments")
+        .select("id, max_score")
+        .eq("class_id", classEntry.classId),
+      supabase
+        .from("attendance_sessions")
+        .select("id")
+        .eq("class_id", classEntry.classId),
+      supabase
+        .from("tp_sessions")
+        .select("id, log_date")
+        .eq("class_id", classEntry.classId)
+        .order("log_date", { ascending: false }),
+    ]);
+    if (hwRes.error || asmtRes.error || attSessRes.error || tpSessRes.error) {
+      throw new Error("We couldn’t load this class’s records. Please try again.");
+    }
+
+    const homeworks = (hwRes.data ?? []) as {
+      id: string;
+      title: string;
+      due_date: string | null;
+    }[];
+    const assessments = (asmtRes.data ?? []) as {
+      id: string;
+      max_score: number;
+    }[];
+    const attSessionIds = ((attSessRes.data ?? []) as { id: string }[]).map(
+      (s) => s.id,
+    );
+    const tpSessions = (tpSessRes.data ?? []) as { id: string; log_date: string }[];
+
+    const studentIds = classEntry.students.map((s) => s.id);
+    const empty = { data: [] as never[], error: null };
+    const [hwSubRes, asmtMarkRes, attRecRes, tpRecRes] = await Promise.all([
+      homeworks.length
+        ? supabase
+            .from("homework_submissions")
+            .select("student_id, homework_id, is_completed, marks_awarded")
+            .in("homework_id", homeworks.map((hw) => hw.id))
+        : Promise.resolve(empty),
+      assessments.length
+        ? supabase
+            .from("assessment_marks")
+            .select("student_id, assessment_id, score")
+            .in("assessment_id", assessments.map((a) => a.id))
+        : Promise.resolve(empty),
+      attSessionIds.length
+        ? supabase
+            .from("attendance_records")
+            .select("student_id, session_id, is_present")
+            .in("session_id", attSessionIds)
+        : Promise.resolve(empty),
+      tpSessions.length
+        ? supabase
+            .from("tp_student_records")
+            .select("student_id, tp_session_id, tp_value")
+            .in("tp_session_id", tpSessions.map((s) => s.id))
+        : Promise.resolve(empty),
+    ]);
+    if (
+      hwSubRes.error ||
+      asmtMarkRes.error ||
+      attRecRes.error ||
+      tpRecRes.error
+    ) {
+      throw new Error("We couldn’t load this class’s records. Please try again.");
+    }
+
+    const hwSubs = (hwSubRes.data ?? []) as {
+      student_id: string;
+      homework_id: string;
+      is_completed: boolean | null;
+      marks_awarded: number | null;
+    }[];
+    const asmtMarks = (asmtMarkRes.data ?? []) as {
+      student_id: string;
+      assessment_id: string;
+      score: number | null;
+    }[];
+    const attRecords = (attRecRes.data ?? []) as {
+      student_id: string;
+      session_id: string;
+      is_present: boolean | null;
+    }[];
+    const tpRecords = (tpRecRes.data ?? []) as {
+      student_id: string;
+      tp_session_id: string;
+      tp_value: number;
+    }[];
+
+    const studentNameById = new Map(
+      classEntry.students.map((s) => [s.id, s.full_name] as const),
+    );
+
+    // Class attendance rate.
+    const present = attRecords.filter((r) => r.is_present === true).length;
+    const recorded = attRecords.length;
+    const attendanceRate =
+      recorded > 0 ? Math.round((present / recorded) * 100) : null;
+
+    // Active homework (recent first) with pending counts.
+    const activeHomeworks = homeworks
+      .map((hw) => {
+        const submitted = new Set(
+          hwSubs
+            .filter(
+              (sub) =>
+                sub.homework_id === hw.id &&
+                ((sub.marks_awarded ?? 0) >= 1 || sub.is_completed),
+            )
+            .map((sub) => sub.student_id),
+        );
+        const pendingCount = studentIds.filter(
+          (id) => !submitted.has(id),
+        ).length;
+        return {
+          title: hw.title,
+          dueDate: hw.due_date,
+          pendingCount,
+        };
+      })
+      .filter((hw) => hw.pendingCount > 0)
+      .slice(0, 6);
+
+    // Class quiz average (per-assessment percentages averaged).
+    const maxById = new Map(
+      assessments.map((a) => [a.id, a.max_score] as const),
+    );
+    let pctSum = 0;
+    let pctCount = 0;
+    for (const mark of asmtMarks) {
+      if (mark.score === null) continue;
+      const max = maxById.get(mark.assessment_id);
+      if (!max || max <= 0) continue;
+      pctSum += (mark.score / max) * 100;
+      pctCount += 1;
+    }
+    const quizAverage = pctCount > 0 ? Math.round(pctSum / pctCount) : null;
+
+    // Latest TP per student (sessions ordered desc, first record wins).
+    const sessionRank = new Map(
+      tpSessions.map((session, index) => [session.id, index] as const),
+    );
+    const latestTp = new Map<string, number>();
+    for (const record of [...tpRecords].sort(
+      (a, b) =>
+        (sessionRank.get(a.tp_session_id) ?? 0) -
+        (sessionRank.get(b.tp_session_id) ?? 0),
+    )) {
+      if (!latestTp.has(record.student_id)) {
+        latestTp.set(record.student_id, record.tp_value);
+      }
+    }
+
+    // Flagged students per the Needs Attention criteria.
+    const attTally = new Map<string, { present: number; total: number }>();
+    for (const row of attRecords) {
+      const tally = attTally.get(row.student_id) ?? { present: 0, total: 0 };
+      tally.total += 1;
+      if (row.is_present === true) tally.present += 1;
+      attTally.set(row.student_id, tally);
+    }
+    const submittedCountByStudent = new Map<string, number>();
+    for (const sub of hwSubs) {
+      if ((sub.marks_awarded ?? 0) >= 1 || sub.is_completed) {
+        submittedCountByStudent.set(
+          sub.student_id,
+          (submittedCountByStudent.get(sub.student_id) ?? 0) + 1,
+        );
+      }
+    }
+    const totalHw = homeworks.length;
+    const quizPctByStudent = new Map<string, number>();
+    {
+      const sums = new Map<string, { sum: number; count: number }>();
+      for (const mark of asmtMarks) {
+        if (mark.score === null) continue;
+        const max = maxById.get(mark.assessment_id);
+        if (!max || max <= 0) continue;
+        const agg = sums.get(mark.student_id) ?? { sum: 0, count: 0 };
+        agg.sum += (mark.score / max) * 100;
+        agg.count += 1;
+        sums.set(mark.student_id, agg);
+      }
+      for (const [id, agg] of sums) {
+        if (agg.count > 0) quizPctByStudent.set(id, Math.round(agg.sum / agg.count));
+      }
+    }
+
+    const flaggedStudents: BriefClassSnapshot["flaggedStudents"] = [];
+    for (const student of classEntry.students) {
+      const tally = attTally.get(student.id);
+      const rate = tally && tally.total > 0
+        ? Math.round((tally.present / tally.total) * 100)
+        : null;
+      const missingHw =
+        totalHw - (submittedCountByStudent.get(student.id) ?? 0);
+      const studentQuiz = quizPctByStudent.get(student.id) ?? null;
+      const tp = latestTp.get(student.id) ?? null;
+
+      const lowAttendance = rate !== null && rate < 80;
+      const manyMissingHw = missingHw >= 2;
+      const lowMastery =
+        (studentQuiz !== null && studentQuiz < 50) || tp === 1 || tp === 2;
+      if (lowAttendance || manyMissingHw || lowMastery) {
+        flaggedStudents.push({
+          name: studentNameById.get(student.id) ?? "",
+          attendanceRate: rate,
+          missingHomeworks: missingHw,
+          quizAverage: studentQuiz,
+          latestTp: tp,
+        });
+      }
+    }
+
+    return {
+      className: classEntry.className,
+      subjectName: classEntry.subjectName,
+      totalStudents: studentIds.length,
+      attendanceRate,
+      activeHomeworks,
+      quizAverage,
+      flaggedStudents,
+    };
+  }
+
+  async function generateBrief(
+    classEntry: (typeof briefClasses)[number],
+    mode: "guru_ganti" | "intervensi",
+    language: "bm" | "en",
+  ) {
+    setBriefLoading(true);
+    setBriefError("");
+    setBriefText(null);
+    setBriefCopied(false);
+    try {
+      const snapshot = await fetchBriefSnapshot(classEntry);
+      if (snapshot.totalStudents === 0) {
+        throw new Error("This class has no students yet.");
+      }
+      const response = await fetch("/api/ai-teacher-brief", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          mode,
+          language,
+          className: snapshot.className,
+          subjectName: snapshot.subjectName,
+          totalStudents: snapshot.totalStudents,
+          attendanceRate: snapshot.attendanceRate,
+          activeHomeworks: snapshot.activeHomeworks,
+          quizAverage: snapshot.quizAverage,
+          flaggedStudents: snapshot.flaggedStudents,
+        }),
+      });
+      const body = await response.json();
+      if (!response.ok) {
+        throw new Error(body?.error ?? "AI request failed.");
+      }
+      setBriefText(body.brief ?? "");
+    } catch (error) {
+      setBriefError(
+        error instanceof Error
+          ? error.message
+          : "We couldn’t generate that brief. Please try again.",
+      );
+    } finally {
+      setBriefLoading(false);
+    }
+  }
+
+  function openBriefDrawer(classIdForBrief: string) {
+    setBriefClassId(classIdForBrief);
+    setBriefText(null);
+    setBriefError("");
+    setBriefCopied(false);
+    setBriefDrawerOpen(true);
+    const entry = briefClasses.find((item) => item.classId === classIdForBrief);
+    if (entry) void generateBrief(entry, briefMode, briefLang);
+  }
+
+  function handleBriefClassChange(classIdForBrief: string) {
+    if (classIdForBrief === briefClassId) return;
+    const entry = briefClasses.find((item) => item.classId === classIdForBrief);
+    if (!entry) return;
+    setBriefClassId(classIdForBrief);
+    setBriefText(null);
+    setBriefError("");
+    setBriefCopied(false);
+    void generateBrief(entry, briefMode, briefLang);
+  }
+
+  function handleBriefModeChange(mode: "guru_ganti" | "intervensi") {
+    if (mode === briefMode) return;
+    const entry = briefClasses.find((item) => item.classId === briefClassId);
+    if (!entry) return;
+    setBriefMode(mode);
+    setBriefText(null);
+    setBriefError("");
+    setBriefCopied(false);
+    void generateBrief(entry, mode, briefLang);
+  }
+
+  function handleBriefLangChange(language: "bm" | "en") {
+    if (language === briefLang) return;
+    const entry = briefClasses.find((item) => item.classId === briefClassId);
+    if (!entry) return;
+    setBriefLang(language);
+    setBriefText(null);
+    setBriefError("");
+    setBriefCopied(false);
+    void generateBrief(entry, briefMode, language);
+  }
+
+  async function handleCopyBrief() {
+    if (!briefText) return;
+    try {
+      await navigator.clipboard.writeText(briefText);
+      setBriefCopied(true);
+      window.setTimeout(() => setBriefCopied(false), 2000);
+    } catch {
+      setBriefError("Couldn’t copy — please select and copy manually.");
+    }
+  }
+
   function toggleClass(classId: string) {
     setExpandedClassIds((current) => {
       const next = new Set(current);
@@ -823,6 +1213,13 @@ export default function Home() {
     }
     void loadAttention(subjects);
   }, [subjects, loadAttention]);
+
+  // Default the brief class selector to the first class once loaded.
+  useEffect(() => {
+    if (!briefClassId && briefClasses.length > 0) {
+      setBriefClassId(briefClasses[0].classId);
+    }
+  }, [briefClasses, briefClassId]);
 
   function updateSubject(
     subjectIndex: number,
@@ -1209,29 +1606,60 @@ export default function Home() {
 
       {subjects.length > 0 && (
         <section aria-labelledby="needs-attention-heading" className="mb-8">
-          <div className="mb-3 flex items-center justify-between gap-3">
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
             <h2
               id="needs-attention-heading"
               className="text-sm font-semibold text-stone-500"
             >
               Needs attention
             </h2>
-            <button
-              type="button"
-              onClick={() => void loadAttention(subjects)}
-              disabled={attentionLoading}
-              className="inline-flex min-h-9 items-center gap-1.5 rounded-lg border border-stone-300 bg-white px-2.5 text-xs font-semibold text-stone-500 transition hover:border-teal-300 hover:bg-teal-50/60 hover:text-teal-800 disabled:opacity-50"
-            >
-              {attentionLoading ? (
-                <LoaderCircle
-                  className="h-3.5 w-3.5 animate-spin"
-                  aria-hidden="true"
-                />
-              ) : (
-                <AlertCircle className="h-3.5 w-3.5" aria-hidden="true" />
+            <div className="flex items-center gap-2">
+              {briefClasses.length > 0 && (
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <select
+                    value={briefClassId}
+                    onChange={(event) =>
+                      briefDrawerOpen
+                        ? handleBriefClassChange(event.target.value)
+                        : setBriefClassId(event.target.value)
+                    }
+                    aria-label="Class for AI brief"
+                    className="min-h-9 rounded-lg border border-stone-300 bg-white px-2 text-xs font-semibold text-stone-700 shadow-sm focus:border-teal-600 focus:outline-none focus-visible:ring-2 focus-visible:ring-teal-600/30"
+                  >
+                    {briefClasses.map((item) => (
+                      <option key={item.classId} value={item.classId}>
+                        {item.className} · {item.subjectName}
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    type="button"
+                    onClick={() => openBriefDrawer(briefClassId || briefClasses[0].classId)}
+                    disabled={briefLoading}
+                    className="inline-flex min-h-9 items-center gap-1.5 rounded-xl bg-teal-700 px-3 text-xs font-semibold text-white shadow-sm transition hover:bg-teal-800 disabled:opacity-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-teal-600/40"
+                  >
+                    <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
+                    Guru Ganti &amp; Intervensi
+                  </button>
+                </div>
               )}
-              {attentionLoading ? "Checking…" : "Refresh"}
-            </button>
+              <button
+                type="button"
+                onClick={() => void loadAttention(subjects)}
+                disabled={attentionLoading}
+                className="inline-flex min-h-9 items-center gap-1.5 rounded-lg border border-stone-300 bg-white px-2.5 text-xs font-semibold text-stone-500 transition hover:border-teal-300 hover:bg-teal-50/60 hover:text-teal-800 disabled:opacity-50"
+              >
+                {attentionLoading ? (
+                  <LoaderCircle
+                    className="h-3.5 w-3.5 animate-spin"
+                    aria-hidden="true"
+                  />
+                ) : (
+                  <AlertCircle className="h-3.5 w-3.5" aria-hidden="true" />
+                )}
+                {attentionLoading ? "Checking…" : "Refresh"}
+              </button>
+            </div>
           </div>
           <PlannerCard className="p-4 sm:p-5">
             {attentionLoading && attention.length === 0 ? (
@@ -1893,6 +2321,158 @@ export default function Home() {
         subjectId={student360?.subjectId || undefined}
         onClose={() => setStudent360(null)}
       />
+
+      {/* AI Guru Ganti & Pelan Intervensi Drawer */}
+      <SlideOverDrawer
+        open={briefDrawerOpen}
+        onClose={() => setBriefDrawerOpen(false)}
+        title="Guru Ganti & Pelan Intervensi"
+      >
+        <div className="flex h-full flex-col gap-4 p-5">
+          {/* Class & subject selector pills */}
+          <div>
+            <p className="mb-2 text-xs font-semibold uppercase tracking-wide text-stone-500">
+              Class
+            </p>
+            <div className="flex flex-wrap gap-1.5">
+              {briefClasses.map((item) => {
+                const isActive = item.classId === briefClassId;
+                return (
+                  <button
+                    key={item.classId}
+                    type="button"
+                    onClick={() => handleBriefClassChange(item.classId)}
+                    aria-pressed={isActive}
+                    className={`rounded-full px-3 py-1 text-xs font-semibold transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-teal-600/40 ${
+                      isActive
+                        ? "bg-teal-700 text-white shadow-sm"
+                        : "border border-stone-200 bg-white text-stone-600 hover:bg-teal-50 hover:text-teal-800"
+                    }`}
+                  >
+                    {item.className} · {item.subjectName}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Mode segmented toggle */}
+          <div
+            role="group"
+            aria-label="Brief mode"
+            className="flex items-center gap-1 rounded-xl border border-stone-200 bg-white p-1 shadow-sm"
+          >
+            <button
+              type="button"
+              onClick={() => handleBriefModeChange("guru_ganti")}
+              aria-pressed={briefMode === "guru_ganti"}
+              className={`flex-1 rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-teal-600/40 ${
+                briefMode === "guru_ganti"
+                  ? "bg-teal-700 text-white shadow-sm"
+                  : "text-stone-600 hover:bg-stone-100"
+              }`}
+            >
+              Nota Guru Ganti
+            </button>
+            <button
+              type="button"
+              onClick={() => handleBriefModeChange("intervensi")}
+              aria-pressed={briefMode === "intervensi"}
+              className={`flex-1 rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-teal-600/40 ${
+                briefMode === "intervensi"
+                  ? "bg-teal-700 text-white shadow-sm"
+                  : "text-stone-600 hover:bg-stone-100"
+              }`}
+            >
+              Pelan Intervensi PBD
+            </button>
+          </div>
+
+          {/* Language toggle */}
+          <div
+            role="group"
+            aria-label="Brief language"
+            className="flex items-center gap-1 rounded-xl border border-stone-200 bg-white p-1 shadow-sm"
+          >
+            <button
+              type="button"
+              onClick={() => handleBriefLangChange("bm")}
+              aria-pressed={briefLang === "bm"}
+              className={`flex-1 rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-teal-600/40 ${
+                briefLang === "bm"
+                  ? "bg-teal-700 text-white shadow-sm"
+                  : "text-stone-600 hover:bg-stone-100"
+              }`}
+            >
+              Bahasa Melayu
+            </button>
+            <button
+              type="button"
+              onClick={() => handleBriefLangChange("en")}
+              aria-pressed={briefLang === "en"}
+              className={`flex-1 rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-teal-600/40 ${
+                briefLang === "en"
+                  ? "bg-teal-700 text-white shadow-sm"
+                  : "text-stone-600 hover:bg-stone-100"
+              }`}
+            >
+              English
+            </button>
+          </div>
+
+          {briefLoading && (
+            <div className="flex items-center justify-center gap-2 rounded-xl border border-stone-200 bg-white py-12 text-sm text-stone-500">
+              <LoaderCircle
+                className="h-4 w-4 animate-spin text-teal-700"
+                aria-hidden="true"
+              />
+              {briefMode === "guru_ganti"
+                ? "Menyediakan nota guru ganti…"
+                : "Menyediakan pelan intervensi…"}
+            </div>
+          )}
+
+          {!briefLoading && briefError && (
+            <div className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">
+              {briefError}
+            </div>
+          )}
+
+          {!briefLoading && !briefError && briefText && (
+            <PlannerCard className="flex-1 overflow-auto p-4">
+              <p className="whitespace-pre-wrap text-sm leading-relaxed text-stone-800">
+                {briefText}
+              </p>
+            </PlannerCard>
+          )}
+
+          <div className="flex flex-wrap justify-end gap-2">
+            {!briefLoading && briefText && (
+              <button
+                type="button"
+                onClick={() => handleCopyBrief()}
+                className={`inline-flex min-h-11 items-center gap-2 rounded-xl px-5 text-sm font-semibold shadow-sm transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-teal-600/40 ${
+                  briefCopied
+                    ? "bg-teal-100 text-teal-800"
+                    : "bg-teal-700 text-white hover:bg-teal-800"
+                }`}
+              >
+                {briefCopied ? (
+                  <>
+                    <CheckCircle2 className="h-4 w-4" aria-hidden="true" />
+                    Copied!
+                  </>
+                ) : (
+                  <>
+                    <Copy className="h-4 w-4" aria-hidden="true" />
+                    Copy Brief
+                  </>
+                )}
+              </button>
+            )}
+          </div>
+        </div>
+      </SlideOverDrawer>
     </div>
   );
 }
