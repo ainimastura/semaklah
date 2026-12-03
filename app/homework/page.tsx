@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { useRouter } from "next/navigation";
 import {
   BookOpen,
   Calendar,
@@ -49,6 +50,7 @@ interface Homework {
 
 export default function HomeworkPage() {
   const supabase = useMemo(() => createClient(), []);
+  const router = useRouter();
 
   // Hierarchy selectors
   const [subjects, setSubjects] = useState<Subject[]>([]);
@@ -82,14 +84,30 @@ export default function HomeworkPage() {
   const [loadingClassData, setLoadingClassData] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
-  // 1. Load Subjects on mount
+  // Attendance lock for the selected homework's due date
+  const [attendanceMap, setAttendanceMap] = useState<Record<string, boolean>>(
+    {},
+  );
+
+  // 1. Authenticate, then load only the signed-in teacher's subjects
   useEffect(() => {
     let active = true;
     async function loadSubjects() {
       setLoadingInitial(true);
+      const {
+        data: { user },
+      } = await supabase.auth.getUser();
+
+      if (!active) return;
+      if (!user) {
+        router.replace("/login");
+        return;
+      }
+
       const { data, error } = await supabase
         .from("subjects")
         .select("id, name")
+        .eq("teacher_id", user.id)
         .order("name");
 
       if (!active) return;
@@ -108,7 +126,7 @@ export default function HomeworkPage() {
     return () => {
       active = false;
     };
-  }, [supabase]);
+  }, [router, supabase]);
 
   // 2. Load Forms when Subject changes
   useEffect(() => {
@@ -299,6 +317,7 @@ export default function HomeworkPage() {
   const handleToggleStudent = useCallback(
     async (studentId: string, checked: boolean) => {
       if (!selectedHomeworkId) return;
+      if (attendanceMap[studentId]) return;
 
       // Optimistic UI update
       setCompletedMap((prev) => ({ ...prev, [studentId]: checked }));
@@ -318,10 +337,74 @@ export default function HomeworkPage() {
         setErrorMsg(`Could not save submission: ${error.message}`);
       }
     },
-    [selectedHomeworkId, supabase],
+    [selectedHomeworkId, attendanceMap, supabase],
   );
 
   const selectedHomework = homeworks.find((h) => h.id === selectedHomeworkId);
+  const selectedHomeworkDate = selectedHomework?.due_date ?? "";
+
+  // Attendance for the selected homework's due date: student -> absent
+  useEffect(() => {
+    let active = true;
+    async function loadAttendance() {
+      if (!selectedClassId || !selectedHomeworkDate) {
+        setAttendanceMap({});
+        return;
+      }
+
+      const { data: sessionsData, error: sessionsError } = await supabase
+        .from("attendance_sessions")
+        .select("id, class_id, session_date")
+        .eq("class_id", selectedClassId)
+        .eq("session_date", selectedHomeworkDate);
+
+      if (!active) return;
+      if (sessionsError || !sessionsData || sessionsData.length === 0) {
+        setAttendanceMap({});
+        return;
+      }
+
+      const sessionIds = sessionsData.map((s) => s.id);
+      const { data: recordsData, error: recordsError } = await supabase
+        .from("attendance_records")
+        .select("student_id, is_present")
+        .in("session_id", sessionIds);
+
+      if (!active) return;
+      if (recordsError) {
+        setAttendanceMap({});
+        return;
+      }
+
+      const statuses = new Map<string, boolean[]>();
+      for (const row of (recordsData ?? []) as {
+        student_id: string;
+        is_present: boolean | null;
+      }[]) {
+        const list = statuses.get(row.student_id) ?? [];
+        list.push(Boolean(row.is_present));
+        statuses.set(row.student_id, list);
+      }
+      const absentMap: Record<string, boolean> = {};
+      for (const student of students) {
+        const list = statuses.get(student.id);
+        if (!list || list.length === 0) continue;
+        // Present in any session that day counts as present.
+        absentMap[student.id] = !list.some(Boolean);
+      }
+      setAttendanceMap(absentMap);
+    }
+    loadAttendance();
+    return () => {
+      active = false;
+    };
+  }, [selectedClassId, selectedHomeworkDate, students, supabase]);
+
+  const attendanceLogged =
+    Boolean(selectedClassId) &&
+    Boolean(selectedHomeworkDate) &&
+    Object.keys(attendanceMap).length > 0;
+
   const completedCount = students.filter((s) => completedMap[s.id]).length;
 
   function openPdfPreview(hw: Homework) {
@@ -619,6 +702,12 @@ export default function HomeworkPage() {
                     </div>
                   </div>
 
+                  {selectedHomework.due_date && !attendanceLogged && (
+                    <p className="border-b border-stone-100 bg-stone-50 px-5 py-2.5 text-xs font-medium text-stone-500">
+                      No attendance logged for this date — all students enabled.
+                    </p>
+                  )}
+
                   {students.length === 0 ? (
                     <div className="p-8 text-center text-sm text-stone-500">
                       No students in this class yet. Add students on the
@@ -626,15 +715,29 @@ export default function HomeworkPage() {
                     </div>
                   ) : (
                     <div className="divide-y divide-stone-100 p-2">
-                      {students.map((student) => (
-                        <TactileCheckRow
-                          key={student.id}
-                          studentId={student.id}
-                          studentName={student.full_name}
-                          checked={Boolean(completedMap[student.id])}
-                          onToggle={handleToggleStudent}
-                        />
-                      ))}
+                      {students.map((student) => {
+                        const absent = Boolean(attendanceMap[student.id]);
+                        return (
+                          <div key={student.id} className="relative">
+                            <div
+                              className={absent ? "pointer-events-none opacity-50" : ""}
+                              aria-disabled={absent}
+                            >
+                              <TactileCheckRow
+                                studentId={student.id}
+                                studentName={student.full_name}
+                                checked={Boolean(completedMap[student.id])}
+                                onToggle={handleToggleStudent}
+                              />
+                            </div>
+                            {absent && (
+                              <span className="pointer-events-none absolute right-4 top-1/2 -translate-y-1/2 rounded-full bg-stone-200 px-2 py-0.5 text-xs font-semibold text-stone-500">
+                                Absent
+                              </span>
+                            )}
+                          </div>
+                        );
+                      })}
                     </div>
                   )}
                 </PlannerCard>

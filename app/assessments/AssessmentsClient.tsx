@@ -7,7 +7,8 @@ import {
   ClipboardCheck,
   FileText,
   LoaderCircle,
-  Plus,
+  Sparkles,
+  Trash2,
 } from "lucide-react";
 import PlannerCard from "@/components/ui/PlannerCard";
 import SlideOverDrawer from "@/components/ui/SlideOverDrawer";
@@ -38,6 +39,21 @@ interface MarkRow {
   student_id: string;
   score: number | null;
 }
+
+interface AiMatch {
+  studentId: string;
+  studentName: string;
+  parsedName: string;
+  score: number;
+}
+
+interface AttendanceSessionRow {
+  id: string;
+  class_id: string;
+  session_date: string;
+}
+
+type AttendanceStatus = "present" | "absent" | "unlogged";
 
 function Select({
   label,
@@ -76,6 +92,57 @@ function Select({
   );
 }
 
+/** Normalises a name for fuzzy comparison: lowercase, strip titles/prefixes. */
+function normalizeName(name: string): string {
+  return name
+    .toLowerCase()
+    .replace(/[^a-z\s/]/g, " ")
+    .replace(/\b(mr|mrs|ms|dr|sir|madam)\b/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function nameTokens(name: string): string[] {
+  return normalizeName(name).split(" ").filter(Boolean);
+}
+
+/**
+ * Scores similarity between a parsed name and a student name.
+ * Handles exact match, full containment (e.g. "Ahmad" -> "Ahmad bin Abu"),
+ * and token overlap ratios. Returns 0 when too dissimilar.
+ */
+function matchScore(parsedName: string, studentName: string): number {
+  const parsed = normalizeName(parsedName);
+  const student = normalizeName(studentName);
+  if (!parsed || !student) return 0;
+
+  if (parsed === student) return 1;
+
+  const parsedTokens = nameTokens(parsedName);
+  const studentTokens = nameTokens(studentName);
+  if (parsedTokens.length === 0 || studentTokens.length === 0) return 0;
+
+  const shortInLong =
+    parsedTokens.length <= studentTokens.length ? parsed : student;
+  const longTokens =
+    parsedTokens.length <= studentTokens.length ? studentTokens : parsedTokens;
+  const shortTokens =
+    parsedTokens.length <= studentTokens.length ? parsedTokens : studentTokens;
+
+  // Full containment: every token of the shorter name appears in the longer.
+  const contained = shortTokens.every((token) =>
+    longTokens.some((candidate) => candidate === token),
+  );
+  if (contained) return 0.9;
+
+  // Weighted token overlap (first/middle-name tokens matter most).
+  const matched = shortTokens.filter((token) =>
+    longTokens.some((candidate) => candidate === token),
+  ).length;
+  const ratio = matched / shortTokens.length;
+  return ratio >= 0.6 ? ratio * 0.8 : 0;
+}
+
 export default function AssessmentsClient() {
   const router = useRouter();
   const supabase = useMemo(() => createClient(), []);
@@ -89,23 +156,39 @@ export default function AssessmentsClient() {
   const [formId, setFormId] = useState("");
   const [classId, setClassId] = useState("");
 
+  // Quiz/Exam log bar
   const [assessments, setAssessments] = useState<AssessmentRow[]>([]);
   const [selectedAssessmentId, setSelectedAssessmentId] = useState("");
-
-  const [students, setStudents] = useState<StudentRow[]>([]);
-  const [marks, setMarks] = useState<Record<string, string>>({});
-  const [savingStudentId, setSavingStudentId] = useState<string | null>(null);
-  const [markError, setMarkError] = useState("");
-
-  const [showCreateForm, setShowCreateForm] = useState(false);
   const [title, setTitle] = useState("");
   const [maxScore, setMaxScore] = useState("100");
-  const [assessmentDate, setAssessmentDate] = useState(
-    () => new Date().toISOString().slice(0, 10),
-  );
+  const [assessmentDate, setAssessmentDate] = useState("");
   const [pdfFile, setPdfFile] = useState<File | null>(null);
-  const [creating, setCreating] = useState(false);
-  const [createError, setCreateError] = useState("");
+  const [existingPdfUrl, setExistingPdfUrl] = useState<string | null>(null);
+  const [savingLog, setSavingLog] = useState(false);
+  const [logError, setLogError] = useState("");
+
+  // Roster + marks
+  const [students, setStudents] = useState<StudentRow[]>([]);
+  const [marks, setMarks] = useState<Record<string, string>>({});
+  const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState("");
+  const [saveNotice, setSaveNotice] = useState("");
+
+  // Attendance for the assessment date
+  const [attendanceMap, setAttendanceMap] = useState<
+    Record<string, AttendanceStatus>
+  >({});
+
+  // AI quick-fill
+  const [aiDrawerOpen, setAiDrawerOpen] = useState(false);
+  const [aiText, setAiText] = useState("");
+  const [aiParsing, setAiParsing] = useState(false);
+  const [aiError, setAiError] = useState("");
+  const [aiResult, setAiResult] = useState<{
+    matched: AiMatch[];
+    unmatched: { parsedName: string; score: number }[];
+    absentSkipped: string[];
+  } | null>(null);
 
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [drawerTitle, setDrawerTitle] = useState("Question paper");
@@ -133,6 +216,7 @@ export default function AssessmentsClient() {
     const { data, error } = await supabase
       .from("subjects")
       .select("id, name, forms(id, name, classes(id, name))")
+      .eq("teacher_id", teacherId)
       .order("name");
 
     if (error) {
@@ -142,7 +226,7 @@ export default function AssessmentsClient() {
     }
 
     setSubjects((data ?? []) as SubjectRow[]);
-  }, [supabase]);
+  }, [supabase, teacherId]);
 
   useEffect(() => {
     if (!teacherId) return;
@@ -152,6 +236,10 @@ export default function AssessmentsClient() {
   const selectedSubject = subjects.find((subject) => subject.id === subjectId);
   const selectedForm = selectedSubject?.forms.find((form) => form.id === formId);
   const classes = selectedForm?.classes ?? [];
+
+  useEffect(() => {
+    setAssessmentDate(new Date().toISOString().slice(0, 10));
+  }, []);
 
   const loadAssessments = useCallback(
     async (activeClassId: string) => {
@@ -165,7 +253,7 @@ export default function AssessmentsClient() {
         .order("created_at", { ascending: false });
 
       if (error) {
-        setFetchError("We couldn’t load the assessments for this class.");
+        setLogError("We couldn’t load the logged quizzes for this class.");
         setAssessments([]);
         return;
       }
@@ -179,32 +267,33 @@ export default function AssessmentsClient() {
     if (!classId) {
       setAssessments([]);
       setSelectedAssessmentId("");
+      setStudents([]);
+      setMarks({});
       return;
     }
     setSelectedAssessmentId("");
     void loadAssessments(classId);
   }, [classId, loadAssessments]);
 
-  const selectedAssessment =
-    assessments.find((item) => item.id === selectedAssessmentId) ?? null;
-
-  const loadMarks = useCallback(
-    async (assessment: AssessmentRow) => {
-      setMarkError("");
+  const loadRoster = useCallback(
+    async (activeClassId: string, assessment: AssessmentRow | null) => {
+      setSaveError("");
       const [studentsResult, marksResult] = await Promise.all([
         supabase
           .from("students")
           .select("id, full_name")
-          .eq("class_id", assessment.class_id)
+          .eq("class_id", activeClassId)
           .order("full_name"),
-        supabase
-          .from("assessment_marks")
-          .select("student_id, score")
-          .eq("assessment_id", assessment.id),
+        assessment
+          ? supabase
+              .from("assessment_marks")
+              .select("student_id, score")
+              .eq("assessment_id", assessment.id)
+          : Promise.resolve({ data: [], error: null } as const),
       ]);
 
       if (studentsResult.error || marksResult.error) {
-        setMarkError("We couldn’t load this assessment just now. Please try again.");
+        setSaveError("We couldn’t load the class roster just now. Please try again.");
         setStudents([]);
         setMarks({});
         return;
@@ -220,124 +309,342 @@ export default function AssessmentsClient() {
     [supabase],
   );
 
+  const selectedAssessment =
+    assessments.find((item) => item.id === selectedAssessmentId) ?? null;
+
+  // Selecting an existing quiz switches the log bar into "editing" mode.
   useEffect(() => {
-    if (!selectedAssessment) {
+    if (!classId) return;
+    if (!selectedAssessmentId) {
       setStudents([]);
       setMarks({});
+      setExistingPdfUrl(null);
+      setPdfFile(null);
       return;
     }
-    void loadMarks(selectedAssessment);
-  }, [selectedAssessment, loadMarks]);
-
-  async function saveMark(studentId: string, rawValue: string) {
-    if (!selectedAssessment) return;
-    setMarkError("");
-
-    const trimmed = rawValue.trim();
-    if (trimmed === "") {
-      setMarks((current) => ({ ...current, [studentId]: "" }));
-      const { error } = await supabase
-        .from("assessment_marks")
-        .delete()
-        .eq("assessment_id", selectedAssessment.id)
-        .eq("student_id", studentId);
-      if (error) {
-        setMarkError("We couldn’t clear that mark. Please try again.");
-      }
-      return;
-    }
-
-    const score = Number(trimmed);
-    if (!Number.isFinite(score) || score < 0) {
-      setMarkError("Marks must be a number of 0 or more.");
-      return;
-    }
-    if (score > selectedAssessment.max_score) {
-      setMarkError(
-        `Marks can’t be above the maximum score of ${selectedAssessment.max_score}.`,
-      );
-      return;
-    }
-
-    setSavingStudentId(studentId);
-    const { error } = await supabase.from("assessment_marks").upsert(
-      {
-        assessment_id: selectedAssessment.id,
-        student_id: studentId,
-        score,
-      },
-      { onConflict: "assessment_id,student_id" },
+    const assessment = assessments.find(
+      (item) => item.id === selectedAssessmentId,
     );
-    setSavingStudentId(null);
+    if (!assessment) return;
+    setTitle(assessment.title);
+    setMaxScore(String(assessment.max_score));
+    setAssessmentDate(assessment.assessment_date);
+    setExistingPdfUrl(assessment.question_pdf_url);
+    setPdfFile(null);
+    void loadRoster(classId, assessment);
+  }, [selectedAssessmentId, classId, assessments, loadRoster]);
 
-    if (error) {
-      setMarkError("We couldn’t save that mark. Please try again.");
+  // Class changed without a selected quiz: still show the roster ready for
+  // a new log entry.
+  useEffect(() => {
+    if (classId && !selectedAssessmentId) {
+      void loadRoster(classId, null);
+    }
+  }, [classId, selectedAssessmentId, loadRoster]);
+
+  const currentMaxScore = Number(maxScore) || 0;
+
+  const loadAttendance = useCallback(async () => {
+    if (!classId || !assessmentDate || students.length === 0) {
+      setAttendanceMap({});
       return;
     }
-    setMarks((current) => ({ ...current, [studentId]: trimmed }));
-  }
 
-  async function handleCreate(event: FormEvent<HTMLFormElement>) {
+    const { data: sessionsData, error: sessionsError } = await supabase
+      .from("attendance_sessions")
+      .select("id, class_id, session_date")
+      .eq("class_id", classId)
+      .eq("session_date", assessmentDate);
+
+    if (sessionsError || !sessionsData || sessionsData.length === 0) {
+      setAttendanceMap({});
+      return;
+    }
+
+    const sessionIds = sessionsData.map((session) => session.id);
+    const { data: recordsData, error: recordsError } = await supabase
+      .from("attendance_records")
+      .select("student_id, is_present")
+      .in("session_id", sessionIds);
+
+    if (recordsError) {
+      setAttendanceMap({});
+      return;
+    }
+
+    const statusMap: Record<string, AttendanceStatus> = {};
+    const sessionIdsByStudent = new Map<string, string[]>();
+    for (const record of (recordsData ?? []) as {
+      student_id: string;
+      is_present: boolean | null;
+    }[]) {
+      const existing = sessionIdsByStudent.get(record.student_id) ?? [];
+      existing.push(record.is_present ? "present" : "absent");
+      sessionIdsByStudent.set(record.student_id, existing);
+    }
+    // Present wins when a student appears in multiple sessions that day.
+    for (const student of students) {
+      const statuses = sessionIdsByStudent.get(student.id);
+      if (!statuses || statuses.length === 0) continue;
+      statusMap[student.id] = statuses.includes("present")
+        ? "present"
+        : "absent";
+    }
+    setAttendanceMap(statusMap);
+  }, [supabase, classId, assessmentDate, students]);
+
+  useEffect(() => {
+    void loadAttendance();
+  }, [loadAttendance]);
+
+  const attendanceLogged =
+    classId &&
+    assessmentDate &&
+    Object.keys(attendanceMap).length > 0;
+
+  async function handleSaveLog(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!classId) {
-      setCreateError("Choose a subject, form, and class first.");
+      setLogError("Choose a subject, form, and class first.");
+      return;
+    }
+    if (!title.trim()) {
+      setLogError("Please give the assessment a title.");
       return;
     }
     const parsedMaxScore = Number(maxScore);
-    if (!title.trim()) {
-      setCreateError("Please give the assessment a title.");
-      return;
-    }
     if (!Number.isFinite(parsedMaxScore) || parsedMaxScore <= 0) {
-      setCreateError("The maximum score must be a number above 0.");
+      setLogError("The maximum score must be a number above 0.");
       return;
     }
 
-    setCreating(true);
-    setCreateError("");
+    setSavingLog(true);
+    setLogError("");
     try {
-      let questionPdfUrl: string | null = null;
+      let questionPdfUrl = existingPdfUrl;
       if (pdfFile) {
         questionPdfUrl = await uploadClassPdf(pdfFile, "exam-pdfs");
       }
 
-      const { data, error } = await supabase
-        .from("assessments")
-        .insert({
-          class_id: classId,
-          title: title.trim(),
-          max_score: parsedMaxScore,
-          assessment_date: assessmentDate,
-          question_pdf_url: questionPdfUrl,
-        })
-        .select("id")
-        .single();
+      let savedId = selectedAssessmentId;
+      if (selectedAssessmentId) {
+        const { error } = await supabase
+          .from("assessments")
+          .update({
+            title: title.trim(),
+            max_score: parsedMaxScore,
+            assessment_date: assessmentDate,
+            question_pdf_url: questionPdfUrl,
+          })
+          .eq("id", selectedAssessmentId);
+        if (error) throw error;
+      } else {
+        const { data, error } = await supabase
+          .from("assessments")
+          .insert({
+            class_id: classId,
+            title: title.trim(),
+            max_score: parsedMaxScore,
+            assessment_date: assessmentDate,
+            question_pdf_url: questionPdfUrl,
+          })
+          .select("id")
+          .single();
+        if (error) throw error;
+        savedId = data.id;
+      }
 
-      if (error) throw error;
-
-      setShowCreateForm(false);
-      setTitle("");
-      setMaxScore("100");
       setPdfFile(null);
       await loadAssessments(classId);
-      setSelectedAssessmentId(data.id);
+      setSelectedAssessmentId(savedId);
+      setSaveNotice("Log saved. Marks below save together when you click Save marks.");
     } catch (error) {
-      setCreateError(
+      setLogError(
         error instanceof Error
           ? error.message
-          : "We couldn’t create that assessment. Please try again.",
+          : "We couldn’t save that assessment log. Please try again.",
       );
     } finally {
-      setCreating(false);
+      setSavingLog(false);
     }
   }
 
-  function openPdf(url: string | null, titleText: string) {
+  async function handleSaveMarks() {
+    if (!selectedAssessmentId) {
+      setSaveError("Save the quiz/exam log above first, then save marks.");
+      return;
+    }
+    setSaving(true);
+    setSaveError("");
+    setSaveNotice("");
+
+    const rows: { assessment_id: string; student_id: string; score: number }[] =
+      [];
+    const clearIds: string[] = [];
+    for (const student of students) {
+      if (attendanceMap[student.id] === "absent") continue;
+      const raw = (marks[student.id] ?? "").trim();
+      if (raw === "") continue;
+      const score = Number(raw);
+      if (!Number.isFinite(score) || score < 0) {
+        setSaveError(
+          `${student.full_name} has an invalid mark. Marks must be 0 or more.`,
+        );
+        setSaving(false);
+        return;
+      }
+      if (score > currentMaxScore) {
+        setSaveError(
+          `${student.full_name}’s mark is above the maximum score of ${currentMaxScore}.`,
+        );
+        setSaving(false);
+        return;
+      }
+      rows.push({
+        assessment_id: selectedAssessmentId,
+        student_id: student.id,
+        score,
+      });
+    }
+    for (const student of students) {
+      if (!(student.id in marks) || (marks[student.id] ?? "").trim() === "") {
+        clearIds.push(student.id);
+      }
+    }
+
+    try {
+      if (rows.length > 0) {
+        const { error } = await supabase
+          .from("assessment_marks")
+          .upsert(rows, { onConflict: "assessment_id,student_id" });
+        if (error) throw error;
+      }
+      if (clearIds.length > 0) {
+        const { error } = await supabase
+          .from("assessment_marks")
+          .delete()
+          .eq("assessment_id", selectedAssessmentId)
+          .in("student_id", clearIds);
+        if (error) throw error;
+      }
+      setSaveNotice(
+        `Marks saved for ${rows.length} student${rows.length === 1 ? "" : "s"}.`,
+      );
+    } catch (error) {
+      setSaveError(
+        error instanceof Error
+          ? error.message
+          : "We couldn’t save the marks. Please try again.",
+      );
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  function applyAiMatches(matched: AiMatch[]) {
+    setMarks((current) => {
+      const next = { ...current };
+      for (const item of matched) {
+        next[item.studentId] = String(item.score);
+      }
+      return next;
+    });
+  }
+
+  async function handleAiParse() {
+    if (!aiText.trim()) {
+      setAiError("Type or paste the marks list first.");
+      return;
+    }
+    if (students.length === 0) {
+      setAiError("Select a class with students first.");
+      return;
+    }
+
+    setAiParsing(true);
+    setAiError("");
+    try {
+      const response = await fetch("/api/ai-marks", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ rawText: aiText }),
+      });
+      const body = await response.json();
+      if (!response.ok) {
+        throw new Error(body?.error ?? "AI request failed.");
+      }
+
+      const parsedMarks: { name: string; score: number }[] = body.marks ?? [];
+      const parsedMax = currentMaxScore || Infinity;
+
+      const matched: AiMatch[] = [];
+      const unmatched: { parsedName: string; score: number }[] = [];
+      const usedStudentIds = new Set<string>();
+
+      for (const entry of parsedMarks) {
+        let bestStudent: StudentRow | null = null;
+        let bestScore = 0;
+        for (const student of students) {
+          if (usedStudentIds.has(student.id)) continue;
+          if (attendanceMap[student.id] === "absent") continue;
+          const score = matchScore(entry.name, student.full_name);
+          if (score > bestScore) {
+            bestScore = score;
+            bestStudent = student;
+          }
+        }
+        if (bestStudent && bestScore >= 0.6) {
+          usedStudentIds.add(bestStudent.id);
+          matched.push({
+            studentId: bestStudent.id,
+            studentName: bestStudent.full_name,
+            parsedName: entry.name,
+            score: entry.score,
+          });
+        } else {
+          unmatched.push({ parsedName: entry.name, score: entry.score });
+        }
+      }
+
+      const absentSkipped = students.filter(
+        (student) => attendanceMap[student.id] === "absent",
+      );
+      const absentInText = absentSkipped.filter((absent) =>
+        parsedMarks.some((entry) => matchScore(entry.name, absent.full_name) >= 0.6),
+      );
+
+      const overMax = matched.filter((item) => item.score > parsedMax);
+      if (overMax.length > 0) {
+        setAiError(
+          `${overMax.length} mark${overMax.length === 1 ? " exceeds" : "s exceed"} the maximum score of ${currentMaxScore}. Review before saving.`,
+        );
+      }
+
+      applyAiMatches(matched);
+      setAiResult({
+        matched,
+        unmatched,
+        absentSkipped: absentInText.map((student) => student.full_name),
+      });
+    } catch (error) {
+      setAiError(
+        error instanceof Error
+          ? error.message
+          : "We couldn’t read that marks list. Please try again.",
+      );
+    } finally {
+      setAiParsing(false);
+    }
+  }
+
+  function openPdf(url: string | null | undefined, titleText: string) {
     if (!url) return;
     setDrawerTitle(titleText);
     setDrawerPdfUrl(url);
     setDrawerOpen(true);
   }
+
+  const selectedClassName = classes.find((item) => item.id === classId)?.name;
 
   if (loading) {
     return (
@@ -347,6 +654,9 @@ export default function AssessmentsClient() {
     );
   }
 
+  const enteredCount = students.filter(
+    (student) => (marks[student.id] ?? "").trim() !== "",
+  ).length;
   const enteredTotal = students.reduce((sum, student) => {
     const value = Number(marks[student.id]);
     return Number.isFinite(value) ? sum + value : sum;
@@ -363,7 +673,7 @@ export default function AssessmentsClient() {
             Quiz &amp; Exam Marks
           </h1>
           <p className="text-sm text-stone-500">
-            Record quiz and exam marks separately from homework.
+            Log quizzes and exams, then enter marks per student.
           </p>
         </div>
       </div>
@@ -421,240 +731,286 @@ export default function AssessmentsClient() {
 
       {classId && (
         <>
-          <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
-            <h2 className="text-base font-bold text-stone-800">
-              Assessments ({assessments.length})
-            </h2>
-            <button
-              type="button"
-              onClick={() => setShowCreateForm((current) => !current)}
-              className="inline-flex min-h-11 items-center gap-2 rounded-xl bg-teal-700 px-4 text-sm font-semibold text-white shadow-sm transition-colors hover:bg-teal-800 focus:outline-none focus-visible:ring-2 focus-visible:ring-teal-600/40"
-            >
-              <Plus className="h-4 w-4" aria-hidden="true" />
-              New quiz / exam
-            </button>
-          </div>
+          <PlannerCard className="mb-6 p-4 sm:p-5">
+            <form onSubmit={handleSaveLog} className="space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h2 className="text-sm font-bold text-stone-900">
+                  Quiz / Exam Log
+                </h2>
+                {assessments.length > 0 && (
+                  <label className="flex items-center gap-2 text-xs font-semibold text-stone-500">
+                    Existing log
+                    <select
+                      value={selectedAssessmentId}
+                      onChange={(event) =>
+                        setSelectedAssessmentId(event.target.value)
+                      }
+                      className="min-h-9 rounded-lg border border-stone-300 bg-white px-2 text-sm font-medium text-stone-800 shadow-sm focus:border-teal-600 focus:outline-none focus-visible:ring-2 focus-visible:ring-teal-600/30"
+                    >
+                      <option value="">New log entry…</option>
+                      {assessments.map((assessment) => (
+                        <option key={assessment.id} value={assessment.id}>
+                          {assessment.title} · {assessment.assessment_date}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                )}
+              </div>
 
-          {showCreateForm && (
-            <PlannerCard className="mb-6 p-4 sm:p-5">
-              <form onSubmit={handleCreate} className="space-y-4">
-                <div className="grid gap-4 sm:grid-cols-3">
-                  <label className="flex flex-col gap-1.5">
-                    <span className="text-xs font-semibold uppercase tracking-wide text-stone-500">
-                      Title
-                    </span>
-                    <input
-                      type="text"
-                      value={title}
-                      onChange={(event) => setTitle(event.target.value)}
-                      placeholder="e.g. Ujian 1"
-                      className="min-h-11 rounded-xl border border-stone-300 bg-white px-3 text-sm text-stone-800 shadow-sm focus:border-teal-600 focus:outline-none focus-visible:ring-2 focus-visible:ring-teal-600/30"
-                    />
-                  </label>
-                  <label className="flex flex-col gap-1.5">
-                    <span className="text-xs font-semibold uppercase tracking-wide text-stone-500">
-                      Max score
-                    </span>
-                    <input
-                      type="number"
-                      inputMode="numeric"
-                      min="1"
-                      value={maxScore}
-                      onChange={(event) => setMaxScore(event.target.value)}
-                      className="min-h-11 rounded-xl border border-stone-300 bg-white px-3 text-sm text-stone-800 shadow-sm focus:border-teal-600 focus:outline-none focus-visible:ring-2 focus-visible:ring-teal-600/30"
-                    />
-                  </label>
-                  <label className="flex flex-col gap-1.5">
-                    <span className="text-xs font-semibold uppercase tracking-wide text-stone-500">
-                      Date
-                    </span>
-                    <input
-                      type="date"
-                      value={assessmentDate}
-                      onChange={(event) => setAssessmentDate(event.target.value)}
-                      className="min-h-11 rounded-xl border border-stone-300 bg-white px-3 text-sm text-stone-800 shadow-sm focus:border-teal-600 focus:outline-none focus-visible:ring-2 focus-visible:ring-teal-600/30"
-                    />
-                  </label>
-                </div>
-
+              <div className="grid gap-4 lg:grid-cols-[2fr_1fr_1fr]">
                 <label className="flex flex-col gap-1.5">
                   <span className="text-xs font-semibold uppercase tracking-wide text-stone-500">
-                    Question paper PDF (optional)
+                    Assessment title
                   </span>
+                  <input
+                    type="text"
+                    value={title}
+                    onChange={(event) => setTitle(event.target.value)}
+                    placeholder="e.g. Ujian 1"
+                    className="min-h-11 rounded-xl border border-stone-300 bg-white px-3 text-sm text-stone-800 shadow-sm focus:border-teal-600 focus:outline-none focus-visible:ring-2 focus-visible:ring-teal-600/30"
+                  />
+                </label>
+                <label className="flex flex-col gap-1.5">
+                  <span className="text-xs font-semibold uppercase tracking-wide text-stone-500">
+                    Max score
+                  </span>
+                  <input
+                    type="number"
+                    inputMode="numeric"
+                    min="1"
+                    value={maxScore}
+                    onChange={(event) => setMaxScore(event.target.value)}
+                    className="min-h-11 rounded-xl border border-stone-300 bg-white px-3 text-sm text-stone-800 shadow-sm focus:border-teal-600 focus:outline-none focus-visible:ring-2 focus-visible:ring-teal-600/30"
+                  />
+                </label>
+                <label className="flex flex-col gap-1.5">
+                  <span className="text-xs font-semibold uppercase tracking-wide text-stone-500">
+                    Date
+                  </span>
+                  <input
+                    type="date"
+                    value={assessmentDate}
+                    onChange={(event) => setAssessmentDate(event.target.value)}
+                    className="min-h-11 rounded-xl border border-stone-300 bg-white px-3 text-sm text-stone-800 shadow-sm focus:border-teal-600 focus:outline-none focus-visible:ring-2 focus-visible:ring-teal-600/30"
+                  />
+                </label>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-3">
+                <label className="flex min-h-11 flex-1 items-center gap-2 rounded-xl border border-dashed border-stone-300 bg-white px-3 text-sm text-stone-600">
+                  <FileText className="h-4 w-4 shrink-0 text-teal-700" aria-hidden="true" />
                   <input
                     type="file"
                     accept="application/pdf"
                     onChange={(event) =>
                       setPdfFile(event.target.files?.[0] ?? null)
                     }
-                    className="rounded-xl border border-dashed border-stone-300 bg-white px-3 py-2.5 text-sm text-stone-600 file:mr-3 file:rounded-lg file:border-0 file:bg-teal-50 file:px-3 file:py-2 file:text-sm file:font-semibold file:text-teal-800"
+                    className="w-full text-sm file:mr-3 file:rounded-lg file:border-0 file:bg-teal-50 file:px-3 file:py-1.5 file:text-sm file:font-semibold file:text-teal-800"
                   />
-                  {pdfFile && (
-                    <span className="text-xs text-stone-500">
-                      {pdfFile.name}
-                    </span>
-                  )}
                 </label>
-
-                {createError && (
-                  <p className="flex items-center gap-2 text-sm text-red-700">
-                    <AlertCircle className="h-4 w-4 shrink-0" aria-hidden="true" />
-                    {createError}
-                  </p>
-                )}
-
-                <div className="flex justify-end">
+                {pdfFile && (
                   <button
-                    type="submit"
-                    disabled={creating}
-                    className="inline-flex min-h-11 items-center gap-2 rounded-xl bg-teal-700 px-5 text-sm font-semibold text-white shadow-sm transition-colors hover:bg-teal-800 disabled:opacity-60 focus:outline-none focus-visible:ring-2 focus-visible:ring-teal-600/40"
+                    type="button"
+                    onClick={() => setPdfFile(null)}
+                    className="inline-flex min-h-11 items-center gap-1.5 rounded-xl bg-stone-100 px-3 text-sm font-semibold text-stone-600 transition-colors hover:bg-stone-200 focus:outline-none focus-visible:ring-2 focus-visible:ring-stone-400"
                   >
-                    {creating && (
-                      <LoaderCircle className="h-4 w-4 animate-spin" aria-hidden="true" />
-                    )}
-                    {creating ? "Creating…" : "Create assessment"}
+                    <Trash2 className="h-4 w-4" aria-hidden="true" />
+                    Remove
                   </button>
-                </div>
-              </form>
-            </PlannerCard>
-          )}
-
-          {assessments.length === 0 && !showCreateForm ? (
-            <PlannerCard className="p-8 text-center text-sm text-stone-500">
-              No quizzes or exams yet for this class. Create one to start
-              entering marks.
-            </PlannerCard>
-          ) : (
-            <div className="mb-6 grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-              {assessments.map((assessment) => {
-                const active = assessment.id === selectedAssessmentId;
-                return (
-                  <PlannerCard
-                    key={assessment.id}
-                    className={`p-4 transition-shadow ${
-                      active ? "ring-2 ring-teal-600" : "hover:shadow-md"
-                    }`}
+                )}
+                {(pdfFile || existingPdfUrl) && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      openPdf(
+                        pdfFile ? undefined : existingPdfUrl,
+                        `${title || "Log entry"} — question paper`,
+                      )
+                    }
+                    disabled={!existingPdfUrl}
+                    className="inline-flex min-h-11 items-center gap-1.5 rounded-xl bg-teal-50 px-3 text-sm font-semibold text-teal-800 transition-colors hover:bg-teal-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-teal-600/40 disabled:opacity-50"
                   >
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setSelectedAssessmentId(
-                          active ? "" : assessment.id,
-                        )
-                      }
-                      className="flex w-full flex-col gap-2 text-left focus:outline-none focus-visible:ring-2 focus-visible:ring-teal-600/40 rounded-xl"
-                    >
-                      <span className="text-sm font-bold text-stone-900">
-                        {assessment.title}
-                      </span>
-                      <span className="text-xs font-medium text-stone-500">
-                        {assessment.assessment_date} · max{" "}
-                        {assessment.max_score}
-                      </span>
-                    </button>
-                    {assessment.question_pdf_url && (
-                      <button
-                        type="button"
-                        onClick={() =>
-                          openPdf(
-                            assessment.question_pdf_url,
-                            `${assessment.title} — question paper`,
-                          )
-                        }
-                        className="mt-3 inline-flex items-center gap-1.5 rounded-lg bg-teal-50 px-2.5 py-1.5 text-xs font-semibold text-teal-800 transition-colors hover:bg-teal-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-teal-600/40"
-                      >
-                        <FileText className="h-3.5 w-3.5" aria-hidden="true" />
-                        View question paper
-                      </button>
-                    )}
-                  </PlannerCard>
-                );
-              })}
-            </div>
-          )}
-
-          {selectedAssessment && (
-            <PlannerCard className="overflow-hidden">
-              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-stone-200 px-4 py-3 sm:px-5">
-                <div>
-                  <h3 className="text-sm font-bold text-stone-900">
-                    {selectedAssessment.title} — marks entry
-                  </h3>
-                  <p className="text-xs text-stone-500">
-                    Enter each student&apos;s score out of{" "}
-                    {selectedAssessment.max_score}. Saves automatically.
-                  </p>
-                </div>
-                <span className="rounded-full bg-teal-50 px-3 py-1 text-xs font-semibold text-teal-800">
-                  Total entered: {enteredTotal}
-                </span>
+                    <FileText className="h-4 w-4" aria-hidden="true" />
+                    {existingPdfUrl ? "Preview paper" : "Preview after save"}
+                  </button>
+                )}
               </div>
 
-              {markError && (
-                <p className="flex items-center gap-2 border-b border-red-100 bg-red-50 px-4 py-2.5 text-sm text-red-700 sm:px-5">
+              {logError && (
+                <p className="flex items-center gap-2 text-sm text-red-700">
                   <AlertCircle className="h-4 w-4 shrink-0" aria-hidden="true" />
-                  {markError}
+                  {logError}
                 </p>
               )}
 
-              {students.length === 0 ? (
-                <p className="p-6 text-center text-sm text-stone-500">
-                  No students in this class yet. Add students from the My
-                  Classes page first.
-                </p>
-              ) : (
+              <div className="flex justify-end">
+                <button
+                  type="submit"
+                  disabled={savingLog}
+                  className="inline-flex min-h-11 items-center gap-2 rounded-xl bg-teal-700 px-5 text-sm font-semibold text-white shadow-sm transition-colors hover:bg-teal-800 disabled:opacity-60 focus:outline-none focus-visible:ring-2 focus-visible:ring-teal-600/40"
+                >
+                  {savingLog && (
+                    <LoaderCircle
+                      className="h-4 w-4 animate-spin"
+                      aria-hidden="true"
+                    />
+                  )}
+                  {savingLog
+                    ? "Saving…"
+                    : selectedAssessmentId
+                      ? "Save log"
+                      : "Log quiz / exam"}
+                </button>
+              </div>
+            </form>
+          </PlannerCard>
+
+          <div className="mb-6">
+            <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
+              <h2 className="text-base font-bold text-stone-800">
+                {selectedClassName ? `${selectedClassName} roster` : "Roster"}
+                <span className="ml-2 text-sm font-medium text-stone-500">
+                  {students.length} student{students.length === 1 ? "" : "s"}
+                </span>
+              </h2>
+              <button
+                type="button"
+                onClick={() => {
+                  setAiDrawerOpen(true);
+                  setAiError("");
+                }}
+                disabled={students.length === 0}
+                className="inline-flex min-h-11 items-center gap-2 rounded-xl bg-teal-700 px-4 text-sm font-semibold text-white shadow-sm transition-colors hover:bg-teal-800 disabled:opacity-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-teal-600/40"
+              >
+                <Sparkles className="h-4 w-4" aria-hidden="true" />
+                AI Quick-Fill
+              </button>
+            </div>
+
+            {saveNotice && (
+              <p className="mb-3 flex items-center gap-2 rounded-xl border border-teal-200 bg-teal-50 px-4 py-2.5 text-sm font-medium text-teal-800">
+                <ClipboardCheck className="h-4 w-4 shrink-0" aria-hidden="true" />
+                {saveNotice}
+              </p>
+            )}
+            {saveError && (
+              <p className="mb-3 flex items-center gap-2 rounded-xl border border-red-200 bg-red-50 px-4 py-2.5 text-sm text-red-700">
+                <AlertCircle className="h-4 w-4 shrink-0" aria-hidden="true" />
+                {saveError}
+              </p>
+            )}
+
+            {students.length > 0 && !attendanceLogged && (
+              <p className="mb-3 rounded-xl border border-stone-200 bg-stone-50 px-4 py-2.5 text-xs font-medium text-stone-500">
+                No attendance logged for this date — showing all students.
+              </p>
+            )}
+            {attendanceLogged && (
+              <p className="mb-3 text-xs font-medium text-stone-500">
+                Attendance loaded for {assessmentDate}: inputs are disabled for
+                students marked absent.
+              </p>
+            )}
+
+            {students.length === 0 ? (
+              <PlannerCard className="p-8 text-center text-sm text-stone-500">
+                No students in this class yet. Add students from the My Classes
+                page first.
+              </PlannerCard>
+            ) : (
+              <PlannerCard className="overflow-hidden">
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-stone-200 px-4 py-3 sm:px-5">
+                  <p className="text-xs font-medium text-stone-500">
+                    Enter marks out of {currentMaxScore || "–"}. Click{" "}
+                    <span className="font-semibold text-stone-700">
+                      Save marks
+                    </span>{" "}
+                    to record them.
+                  </p>
+                  <div className="flex items-center gap-2">
+                    <span className="rounded-full bg-stone-100 px-3 py-1 text-xs font-semibold text-stone-600">
+                      {enteredCount}/{students.length} entered
+                    </span>
+                    <span className="rounded-full bg-teal-50 px-3 py-1 text-xs font-semibold text-teal-800">
+                      Total: {enteredTotal}
+                    </span>
+                  </div>
+                </div>
                 <ul className="divide-y divide-stone-100">
-                  {students.map((student, index) => (
-                    <li
-                      key={student.id}
-                      className="flex items-center gap-3 px-4 py-2.5 sm:px-5"
-                    >
-                      <span className="w-6 shrink-0 text-xs font-semibold text-stone-400">
-                        {index + 1}
-                      </span>
-                      <span className="min-w-0 flex-1 truncate text-sm font-medium text-stone-800">
-                        {student.full_name}
-                      </span>
-                      <span className="shrink-0 text-xs text-stone-400">
-                        / {selectedAssessment.max_score}
-                      </span>
-                      <input
-                        type="number"
-                        inputMode="decimal"
-                        min="0"
-                        max={selectedAssessment.max_score}
-                        value={marks[student.id] ?? ""}
-                        onChange={(event) =>
-                          setMarks((current) => ({
-                            ...current,
-                            [student.id]: event.target.value,
-                          }))
-                        }
-                        onBlur={(event) =>
-                          saveMark(student.id, event.target.value)
-                        }
-                        placeholder="–"
-                        aria-label={`Score for ${student.full_name}`}
-                        className="h-11 w-20 shrink-0 rounded-xl border border-stone-300 bg-white px-3 text-center text-sm font-semibold text-stone-800 shadow-sm focus:border-teal-600 focus:outline-none focus-visible:ring-2 focus-visible:ring-teal-600/30"
-                      />
-                      {savingStudentId === student.id && (
-                        <LoaderCircle
-                          className="h-4 w-4 shrink-0 animate-spin text-teal-700"
-                          aria-hidden="true"
+                  {students.map((student, index) => {
+                    const absent = attendanceMap[student.id] === "absent";
+                    return (
+                      <li
+                        key={student.id}
+                        className="flex items-center gap-3 px-4 py-2.5 sm:px-5"
+                      >
+                        <span className="w-6 shrink-0 text-xs font-semibold text-stone-400">
+                          {index + 1}
+                        </span>
+                        <span
+                          className={`min-w-0 flex-1 truncate text-sm font-medium ${
+                            absent ? "text-stone-400" : "text-stone-800"
+                          }`}
+                        >
+                          {student.full_name}
+                        </span>
+                        {absent && (
+                          <span className="shrink-0 rounded-full bg-stone-200 px-2 py-0.5 text-xs font-semibold text-stone-500">
+                            Absent
+                          </span>
+                        )}
+                        <span className="shrink-0 text-xs text-stone-400">
+                          / {currentMaxScore || "?"}
+                        </span>
+                        <input
+                          type="number"
+                          inputMode="decimal"
+                          min="0"
+                          max={currentMaxScore || undefined}
+                          value={marks[student.id] ?? ""}
+                          disabled={absent}
+                          onChange={(event) => {
+                            setMarks((current) => ({
+                              ...current,
+                              [student.id]: event.target.value,
+                            }));
+                            setSaveNotice("");
+                          }}
+                          placeholder="–"
+                          aria-label={`Mark for ${student.full_name}`}
+                          aria-disabled={absent}
+                          className="h-11 w-20 shrink-0 rounded-xl border border-stone-300 bg-white px-3 text-center text-sm font-semibold text-stone-800 shadow-sm focus:border-teal-600 focus:outline-none focus-visible:ring-2 focus-visible:ring-teal-600/30 disabled:bg-stone-100 disabled:text-stone-300"
                         />
-                      )}
-                    </li>
-                  ))}
+                      </li>
+                    );
+                  })}
                 </ul>
-              )}
-            </PlannerCard>
-          )}
+                <div className="flex justify-end border-t border-stone-200 px-4 py-3 sm:px-5">
+                  <button
+                    type="button"
+                    onClick={handleSaveMarks}
+                    disabled={saving || !selectedAssessmentId}
+                    className="inline-flex min-h-11 items-center gap-2 rounded-xl bg-teal-700 px-5 text-sm font-semibold text-white shadow-sm transition-colors hover:bg-teal-800 disabled:opacity-60 focus:outline-none focus-visible:ring-2 focus-visible:ring-teal-600/40"
+                  >
+                    {saving && (
+                      <LoaderCircle
+                        className="h-4 w-4 animate-spin"
+                        aria-hidden="true"
+                      />
+                    )}
+                    {saving ? "Saving…" : "Save marks"}
+                  </button>
+                </div>
+              </PlannerCard>
+            )}
+          </div>
         </>
       )}
 
       {!classId && !fetchError && (
         <PlannerCard className="p-8 text-center text-sm text-stone-500">
-          Choose a subject, form, and class above to see its quizzes and exams.
+          Choose a subject, form, and class above to log a quiz or exam.
         </PlannerCard>
       )}
 
@@ -664,6 +1020,121 @@ export default function AssessmentsClient() {
         title={drawerTitle}
         pdfUrl={drawerPdfUrl}
       />
+
+      <SlideOverDrawer
+        open={aiDrawerOpen}
+        onClose={() => setAiDrawerOpen(false)}
+        title="AI Quick-Fill Marks"
+      >
+        <div className="flex h-full flex-col gap-4 p-5">
+          <p className="text-sm text-stone-600">
+            Paste or type the marks list — for example{" "}
+            <span className="font-medium text-stone-800">
+              “Ahmad 85, Chong Wei Ming 92, Kavitha 78”
+            </span>{" "}
+            — and the assistant will match names against the{" "}
+            {selectedClassName ?? "selected class"} roster and fill the score
+            inputs for your review.
+          </p>
+
+          <textarea
+            value={aiText}
+            onChange={(event) => setAiText(event.target.value)}
+            rows={8}
+            placeholder={"Ahmad 85\nChong Wei Ming 92\nKavitha 78"}
+            aria-label="Marks list text"
+            className="w-full flex-1 rounded-xl border border-stone-300 bg-white p-3 font-mono text-sm text-stone-800 shadow-sm focus:border-teal-600 focus:outline-none focus-visible:ring-2 focus-visible:ring-teal-600/30"
+          />
+
+          {aiError && (
+            <p className="flex items-center gap-2 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2.5 text-sm text-amber-800">
+              <AlertCircle className="h-4 w-4 shrink-0" aria-hidden="true" />
+              {aiError}
+            </p>
+          )}
+
+          {aiResult && (
+            <div className="rounded-xl border border-stone-200 bg-white p-4 text-sm">
+              <p className="mb-2 font-semibold text-stone-800">
+                Review before saving
+              </p>
+              {aiResult.matched.length > 0 && (
+                <ul className="mb-2 space-y-1">
+                  {aiResult.matched.map((item) => (
+                    <li
+                      key={item.studentId}
+                      className="flex items-center justify-between gap-2 text-stone-700"
+                    >
+                      <span className="min-w-0 truncate">
+                        <span className="font-semibold text-teal-800">
+                          ✓
+                        </span>{" "}
+                        {item.studentName}
+                        {item.parsedName !== item.studentName && (
+                          <span className="text-xs text-stone-400">
+                            {" "}
+                            (matched “{item.parsedName}”)
+                          </span>
+                        )}
+                      </span>
+                      <span className="shrink-0 font-bold text-stone-900">
+                        {item.score}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              )}
+              {aiResult.unmatched.length > 0 && (
+                <div className="rounded-lg bg-amber-50 px-3 py-2 text-amber-800">
+                  <p className="mb-1 text-xs font-semibold uppercase tracking-wide">
+                    Not matched — fill these manually
+                  </p>
+                  <p className="text-xs">
+                    {aiResult.unmatched
+                      .map(
+                        (item) => `${item.parsedName} (${item.score})`,
+                      )
+                      .join(", ")}
+                  </p>
+                </div>
+              )}
+              {aiResult.absentSkipped.length > 0 && (
+                <div className="mt-2 rounded-lg bg-stone-100 px-3 py-2 text-stone-600">
+                  <p className="text-xs font-semibold">
+                    Skipped — absent on {assessmentDate}:
+                  </p>
+                  <p className="mt-0.5 text-xs">
+                    {aiResult.absentSkipped.join(", ")}
+                  </p>
+                </div>
+              )}
+              {aiResult.matched.length === 0 &&
+                aiResult.unmatched.length === 0 && (
+                  <p className="text-stone-500">
+                    No marks were found in that text.
+                  </p>
+                )}
+            </div>
+          )}
+
+          <div className="flex justify-end gap-2">
+            <button
+              type="button"
+              onClick={handleAiParse}
+              disabled={aiParsing}
+              className="inline-flex min-h-11 items-center gap-2 rounded-xl bg-teal-700 px-5 text-sm font-semibold text-white shadow-sm transition-colors hover:bg-teal-800 disabled:opacity-60 focus:outline-none focus-visible:ring-2 focus-visible:ring-teal-600/40"
+            >
+              {aiParsing && (
+                <LoaderCircle
+                  className="h-4 w-4 animate-spin"
+                  aria-hidden="true"
+                />
+              )}
+              {aiParsing ? "Reading marks…" : "Fill marks"}
+            </button>
+          </div>
+        </div>
+      </SlideOverDrawer>
     </main>
   );
 }

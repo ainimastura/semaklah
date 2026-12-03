@@ -1,13 +1,16 @@
 "use client";
 
-import { FormEvent, useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import {
   AlertCircle,
-  ClipboardList,
+  ChevronDown,
+  ChevronUp,
+  Download,
   LoaderCircle,
-  Plus,
+  Lock,
   Trophy,
+  Wand2,
 } from "lucide-react";
 import PlannerCard from "@/components/ui/PlannerCard";
 import { createClient } from "@/lib/supabase";
@@ -25,6 +28,7 @@ interface StudentRow {
 
 interface RankEntry {
   student: StudentRow;
+  classId: string;
   homeworkTotal: number;
   assessmentTotal: number;
   combined: number;
@@ -39,11 +43,47 @@ interface TpSessionRow {
 
 interface TpRecordRow {
   id: string;
+  tp_session_id: string;
   student_id: string;
   tp_value: number;
 }
 
+interface TpRange {
+  tp: number;
+  min: number;
+  max: number;
+}
+
+interface SnapshotRow {
+  rank: number;
+  full_name: string;
+  homework: number;
+  assessment: number;
+  total: number;
+  tp: number | null;
+}
+
+interface FinalReportRow {
+  id: string;
+  class_id: string;
+  class_name: string;
+  subject_name: string | null;
+  form_name: string | null;
+  snapshot_date: string;
+  snapshot_at: string;
+  rows: SnapshotRow[];
+}
+
 const TP_VALUES = [1, 2, 3, 4, 5, 6];
+
+const DEFAULT_TP_RANGES: TpRange[] = [
+  { tp: 1, min: 0, max: 19 },
+  { tp: 2, min: 20, max: 39 },
+  { tp: 3, min: 40, max: 59 },
+  { tp: 4, min: 60, max: 74 },
+  { tp: 5, min: 75, max: 89 },
+  { tp: 6, min: 90, max: 100 },
+];
 
 function Select({
   label,
@@ -115,32 +155,31 @@ export default function RankingClient() {
   const [subjects, setSubjects] = useState<SubjectRow[]>([]);
   const [fetchError, setFetchError] = useState("");
 
-  const [activeTab, setActiveTab] = useState<"ranking" | "tp">("ranking");
-
-  // Shared filters (used by both tabs)
   const [subjectId, setSubjectId] = useState("");
   const [formId, setFormId] = useState("");
   const [classId, setClassId] = useState("");
 
-  // Tab 1: ranking
   const [rankEntries, setRankEntries] = useState<RankEntry[]>([]);
   const [rankingLoading, setRankingLoading] = useState(false);
   const [rankError, setRankError] = useState("");
 
-  // Tab 2: TP log
-  const [sessions, setSessions] = useState<TpSessionRow[]>([]);
-  const [selectedSessionId, setSelectedSessionId] = useState("");
-  const [sessionStudents, setSessionStudents] = useState<StudentRow[]>([]);
-  const [tpRecords, setTpRecords] = useState<Record<string, number>>({});
-  const [tpLoading, setTpLoading] = useState(false);
-  const [tpError, setTpError] = useState("");
-  const [showSessionForm, setShowSessionForm] = useState(false);
-  const [logDate, setLogDate] = useState(
-    () => new Date().toISOString().slice(0, 10),
+  const [tpValues, setTpValues] = useState<Record<string, number>>({});
+  const [tpSavingStudentId, setTpSavingStudentId] = useState<string | null>(
+    null,
   );
-  const [tpCriteria, setTpCriteria] = useState("TP1 - TP6");
-  const [savingSession, setSavingSession] = useState(false);
-  const [sessionError, setSessionError] = useState("");
+
+  const [rangesOpen, setRangesOpen] = useState(false);
+  const [tpRanges, setTpRanges] = useState<TpRange[]>(DEFAULT_TP_RANGES);
+  const [applyingRanges, setApplyingRanges] = useState(false);
+  const [tpNotice, setTpNotice] = useState("");
+  const [tpError, setTpError] = useState("");
+
+  const [confirmingFinalize, setConfirmingFinalize] = useState(false);
+  const [finalizing, setFinalizing] = useState(false);
+  const [reports, setReports] = useState<FinalReportRow[]>([]);
+  const [openReportId, setOpenReportId] = useState("");
+  const [reportSort, setReportSort] = useState<"name" | "rank">("name");
+  const [reportError, setReportError] = useState("");
 
   useEffect(() => {
     let active = true;
@@ -167,6 +206,7 @@ export default function RankingClient() {
       const { data, error } = await supabase
         .from("subjects")
         .select("id, name, forms(id, name, classes(id, name))")
+        .eq("teacher_id", teacherId)
         .order("name");
 
       if (error) {
@@ -184,30 +224,39 @@ export default function RankingClient() {
   const selectedSubject = subjects.find((subject) => subject.id === subjectId);
   const selectedForm = selectedSubject?.forms.find((form) => form.id === formId);
 
-  // Classes in scope for the current filter combination.
+  const allClasses = useMemo(
+    () =>
+      subjects.flatMap((subject) =>
+        subject.forms.flatMap((form) =>
+          form.classes.map((item) => ({
+            ...item,
+            subjectId: subject.id,
+            formId: form.id,
+          })),
+        ),
+      ),
+    [subjects],
+  );
+
   const scopedClasses = useMemo(() => {
     if (classId) {
-      const scope = selectedForm?.classes.find((item) => item.id === classId);
+      const scope = allClasses.find((item) => item.id === classId);
       return scope ? [scope] : [];
     }
     if (formId) return selectedForm?.classes ?? [];
     if (subjectId)
       return (selectedSubject?.forms ?? []).flatMap((form) => form.classes);
-    return subjects.flatMap((subject) =>
-      subject.forms.flatMap((form) => form.classes),
-    );
-  }, [classId, formId, subjectId, selectedSubject, selectedForm, subjects]);
+    return allClasses;
+  }, [classId, formId, subjectId, selectedSubject, selectedForm, allClasses]);
 
   const scopedClassIds = useMemo(
     () => scopedClasses.map((item) => item.id),
     [scopedClasses],
   );
 
-  const studentsByClass = useMemo(() => {
-    const map = new Map<string, StudentRow[]>();
-    for (const item of scopedClasses) map.set(item.id, []);
-    return map;
-  }, [scopedClasses]);
+  const selectedClassName = classId
+    ? (allClasses.find((item) => item.id === classId)?.name ?? "")
+    : "";
 
   const loadRanking = useCallback(async () => {
     if (scopedClassIds.length === 0) {
@@ -217,6 +266,7 @@ export default function RankingClient() {
 
     setRankingLoading(true);
     setRankError("");
+    setTpNotice("");
 
     const [studentsResult, homeworksResult, assessmentsResult] =
       await Promise.all([
@@ -301,6 +351,7 @@ export default function RankingClient() {
       const assessmentTotal = assessmentTotals.get(student.id) ?? 0;
       return {
         student: { id: student.id, full_name: student.full_name },
+        classId: student.class_id,
         homeworkTotal,
         assessmentTotal,
         combined: homeworkTotal + assessmentTotal,
@@ -317,190 +368,332 @@ export default function RankingClient() {
     setRankingLoading(false);
   }, [supabase, scopedClassIds]);
 
-  useEffect(() => {
-    if (activeTab !== "ranking") return;
-    void loadRanking();
-  }, [activeTab, loadRanking]);
-
-  const loadSessions = useCallback(
-    async (ids: string[]) => {
-      if (ids.length === 0) {
-        setSessions([]);
-        return;
-      }
-      const { data, error } = await supabase
-        .from("tp_sessions")
-        .select("id, class_id, log_date, tp_criteria")
-        .in("class_id", ids)
-        .order("log_date", { ascending: false });
-
-      if (error) {
-        setTpError("We couldn’t load TP sessions just now. Please try again.");
-        setSessions([]);
-        return;
-      }
-
-      setSessions((data ?? []) as TpSessionRow[]);
-    },
-    [supabase],
-  );
-
-  useEffect(() => {
-    if (activeTab !== "tp") return;
-    setSelectedSessionId("");
-    setSessionStudents([]);
-    setTpRecords({});
-    void loadSessions(scopedClassIds);
-  }, [activeTab, scopedClassIds, loadSessions]);
-
-  const selectedSession = sessions.find(
-    (session) => session.id === selectedSessionId,
-  );
-
-  const loadSessionDetail = useCallback(
-    async (session: TpSessionRow) => {
-      setTpLoading(true);
-      setTpError("");
-      const [studentsResult, recordsResult] = await Promise.all([
-        supabase
-          .from("students")
-          .select("id, full_name")
-          .eq("class_id", session.class_id)
-          .order("full_name"),
-        supabase
-          .from("tp_student_records")
-          .select("id, student_id, tp_value")
-          .eq("tp_session_id", session.id),
-      ]);
-
-      if (studentsResult.error || recordsResult.error) {
-        setTpError("We couldn’t load this TP session just now. Please try again.");
-        setSessionStudents([]);
-        setTpRecords({});
-        setTpLoading(false);
-        return;
-      }
-
-      setSessionStudents((studentsResult.data ?? []) as StudentRow[]);
-      const recordMap: Record<string, number> = {};
-      for (const row of (recordsResult.data ?? []) as TpRecordRow[]) {
-        recordMap[row.student_id] = row.tp_value;
-      }
-      setTpRecords(recordMap);
-      setTpLoading(false);
-    },
-    [supabase],
-  );
-
-  useEffect(() => {
-    if (!selectedSession) {
-      setSessionStudents([]);
-      setTpRecords({});
-      return;
-    }
-    void loadSessionDetail(selectedSession);
-  }, [selectedSession, loadSessionDetail]);
-
-  async function saveTpValue(studentId: string, tpValue: number | null) {
-    if (!selectedSession) return;
-    setTpError("");
-
-    if (tpValue === null) {
-      setTpRecords((current) => {
-        const next = { ...current };
-        delete next[studentId];
-        return next;
-      });
-      const { error } = await supabase
-        .from("tp_student_records")
-        .delete()
-        .eq("tp_session_id", selectedSession.id)
-        .eq("student_id", studentId);
-      if (error) setTpError("We couldn’t clear that TP value. Please try again.");
+  const loadTpValues = useCallback(async () => {
+    if (scopedClassIds.length === 0) {
+      setTpValues({});
       return;
     }
 
-    const previous = tpRecords[studentId];
-    setTpRecords((current) => ({ ...current, [studentId]: tpValue }));
+    const { data: sessionsData, error: sessionsError } = await supabase
+      .from("tp_sessions")
+      .select("id, class_id, log_date, tp_criteria")
+      .in("class_id", scopedClassIds)
+      .order("log_date", { ascending: true });
 
-    const { error } = await supabase.from("tp_student_records").upsert(
-      {
-        tp_session_id: selectedSession.id,
-        student_id: studentId,
-        tp_value: tpValue,
-      },
-      { onConflict: "tp_session_id,student_id" },
+    if (sessionsError) {
+      setTpError("We couldn’t load TP records just now. Please try again.");
+      return;
+    }
+
+    const sessions = (sessionsData ?? []) as TpSessionRow[];
+    if (sessions.length === 0) {
+      setTpValues({});
+      return;
+    }
+
+    const sessionIds = sessions.map((session) => session.id);
+    const { data: recordsData, error: recordsError } = await supabase
+      .from("tp_student_records")
+      .select("id, tp_session_id, student_id, tp_value")
+      .in("tp_session_id", sessionIds);
+
+    if (recordsError) {
+      setTpError("We couldn’t load TP records just now. Please try again.");
+      return;
+    }
+
+    // Latest record per student wins: sessions were ordered ascending by
+    // date, so later rows overwrite earlier ones.
+    const sessionOrder = new Map(
+      sessions.map((session, index) => [session.id, index]),
     );
+    const values: Record<string, number> = {};
+    const records = [...((recordsData ?? []) as TpRecordRow[])].sort(
+      (a, b) =>
+        (sessionOrder.get(a.tp_session_id) ?? 0) -
+        (sessionOrder.get(b.tp_session_id) ?? 0),
+    );
+    for (const record of records) {
+      values[record.student_id] = record.tp_value;
+    }
+    setTpValues(values);
+  }, [supabase, scopedClassIds]);
 
-    if (error) {
+  useEffect(() => {
+    void loadRanking();
+  }, [loadRanking]);
+
+  useEffect(() => {
+    void loadTpValues();
+  }, [loadTpValues]);
+
+  /** Returns today's tp_session for the class, creating it when missing. */
+  async function ensureTodaySession(classIdForSession: string): Promise<string> {
+    const today = new Date().toISOString().slice(0, 10);
+    const { data: existing, error } = await supabase
+      .from("tp_sessions")
+      .select("id, class_id, log_date")
+      .eq("class_id", classIdForSession)
+      .eq("log_date", today)
+      .limit(1);
+
+    if (error) throw error;
+    if (existing && existing.length > 0) return existing[0].id as string;
+
+    const { data: created, error: insertError } = await supabase
+      .from("tp_sessions")
+      .insert({
+        class_id: classIdForSession,
+        log_date: today,
+        tp_criteria: "TP1 - TP6",
+      })
+      .select("id")
+      .single();
+
+    if (insertError) throw insertError;
+    return created.id;
+  }
+
+  async function saveTpValue(entry: RankEntry, tpValue: number) {
+    setTpSavingStudentId(entry.student.id);
+    setTpError("");
+    setTpNotice("");
+
+    const previous = tpValues[entry.student.id];
+    setTpValues((current) => ({ ...current, [entry.student.id]: tpValue }));
+
+    try {
+      const sessionId = await ensureTodaySession(entry.classId);
+      const { error } = await supabase.from("tp_student_records").upsert(
+        {
+          tp_session_id: sessionId,
+          student_id: entry.student.id,
+          tp_value: tpValue,
+        },
+        { onConflict: "tp_session_id,student_id" },
+      );
+      if (error) throw error;
+      setTpNotice(`${entry.student.full_name} → TP${tpValue} saved.`);
+    } catch {
       setTpError("We couldn’t save that TP value. Please try again.");
-      setTpRecords((current) => {
+      setTpValues((current) => {
         const next = { ...current };
-        if (previous === undefined) delete next[studentId];
-        else next[studentId] = previous;
+        if (previous === undefined) delete next[entry.student.id];
+        else next[entry.student.id] = previous;
         return next;
       });
+    } finally {
+      setTpSavingStudentId(entry.student.id);
     }
   }
 
-  async function handleCreateSession(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    if (scopedClassIds.length === 0) {
-      setSessionError("Choose a subject, form, or class first.");
-      return;
+  function tpForScore(score: number): number | null {
+    for (const range of tpRanges) {
+      if (score >= range.min && score <= range.max) return range.tp;
     }
-    if (!tpCriteria.trim()) {
-      setSessionError("Please describe the TP criteria, e.g. “TP1 - TP6”.");
+    return null;
+  }
+
+  async function applyTpRanges() {
+    if (rankEntries.length === 0) {
+      setTpError("No students in the current filter to assign TP to.");
       return;
     }
 
-    setSavingSession(true);
-    setSessionError("");
+    setApplyingRanges(true);
+    setTpError("");
+    setTpNotice("");
+
     try {
-      // When a specific class is chosen, log for that class; otherwise log
-      // one session per class in the current filter scope.
-      const targetClassIds = classId ? [classId] : scopedClassIds;
-      const inserts = targetClassIds.map((id) => ({
-        class_id: id,
-        log_date: logDate,
-        tp_criteria: tpCriteria.trim(),
+      const sessionIdsByClass = new Map<string, string>();
+      for (const classIdForSession of new Set(
+        rankEntries.map((entry) => entry.classId),
+      )) {
+        sessionIdsByClass.set(
+          classIdForSession,
+          await ensureTodaySession(classIdForSession),
+        );
+      }
+
+      const rows: {
+        tp_session_id: string;
+        student_id: string;
+        tp_value: number;
+      }[] = [];
+      const nextValues: Record<string, number> = { ...tpValues };
+      let unmatched = 0;
+
+      for (const entry of rankEntries) {
+        const tp = tpForScore(entry.combined);
+        if (tp === null) {
+          unmatched += 1;
+          continue;
+        }
+        rows.push({
+          tp_session_id: sessionIdsByClass.get(entry.classId)!,
+          student_id: entry.student.id,
+          tp_value: tp,
+        });
+        nextValues[entry.student.id] = tp;
+      }
+
+      if (rows.length > 0) {
+        const { error } = await supabase
+          .from("tp_student_records")
+          .upsert(rows, { onConflict: "tp_session_id,student_id" });
+        if (error) throw error;
+      }
+
+      setTpValues(nextValues);
+      setTpNotice(
+        `TP assigned by score range for ${rows.length} student${
+          rows.length === 1 ? "" : "s"
+        }${unmatched > 0 ? ` (${unmatched} outside all ranges)` : ""}.`,
+      );
+    } catch {
+      setTpError("We couldn’t apply the TP ranges. Please try again.");
+    } finally {
+      setApplyingRanges(false);
+    }
+  }
+
+  const loadReports = useCallback(() => {
+    if (!classId || !teacherId) {
+      setReports([]);
+      setOpenReportId("");
+      return;
+    }
+
+    setReportError("");
+    try {
+      const key = `semaklah-final-reports:${teacherId}:${classId}`;
+      const raw = window.localStorage.getItem(key);
+      const parsed = raw ? (JSON.parse(raw) as FinalReportRow[]) : [];
+      setReports(
+        parsed.sort((a, b) =>
+          b.snapshot_at.localeCompare(a.snapshot_at),
+        ),
+      );
+    } catch {
+      setReportError(
+        "We couldn’t read the saved final spreads on this device. Please try again.",
+      );
+      setReports([]);
+    }
+  }, [classId, teacherId]);
+
+  useEffect(() => {
+    loadReports();
+  }, [loadReports]);
+
+  const openReport = reports.find((report) => report.id === openReportId) ?? null;
+
+  const sortedReportRows = useMemo(() => {
+    if (!openReport) return [];
+    const rows = [...openReport.rows];
+    if (reportSort === "name") {
+      rows.sort((a, b) => a.full_name.localeCompare(b.full_name));
+    } else {
+      rows.sort((a, b) => a.rank - b.rank || a.full_name.localeCompare(b.full_name));
+    }
+    return rows;
+  }, [openReport, reportSort]);
+
+  async function handleFinalize() {
+    if (!classId || rankEntries.length === 0 || !teacherId) return;
+
+    setFinalizing(true);
+    setTpError("");
+    setReportError("");
+    try {
+      const snapshotRows: SnapshotRow[] = rankEntries.map((entry, index) => ({
+        rank: index + 1,
+        full_name: entry.student.full_name,
+        homework: entry.homeworkTotal,
+        assessment: entry.assessmentTotal,
+        total: entry.combined,
+        tp: tpValues[entry.student.id] ?? null,
       }));
 
-      const { data, error } = await supabase
-        .from("tp_sessions")
-        .insert(inserts)
-        .select("id, class_id, log_date, tp_criteria");
+      const report: FinalReportRow = {
+        id: (crypto.randomUUID?.() ?? `${Date.now()}`).toString(),
+        class_id: classId,
+        class_name: selectedClassName,
+        subject_name: selectedSubject?.name ?? null,
+        form_name: selectedForm?.name ?? null,
+        snapshot_date: new Date().toISOString().slice(0, 10),
+        snapshot_at: new Date().toISOString(),
+        rows: snapshotRows,
+      };
 
-      if (error) throw error;
+      const key = `semaklah-final-reports:${teacherId}:${classId}`;
+      const raw = window.localStorage.getItem(key);
+      const existing: FinalReportRow[] = raw ? JSON.parse(raw) : [];
+      window.localStorage.setItem(
+        key,
+        JSON.stringify([report, ...existing]),
+      );
 
-      setShowSessionForm(false);
-      setTpCriteria("TP1 - TP6");
-      await loadSessions(scopedClassIds);
-      if (data && data.length > 0) {
-        setSelectedSessionId(data[0].id);
-      }
-    } catch (error) {
-      setSessionError(
-        error instanceof Error
-          ? error.message
-          : "We couldn’t create that TP session. Please try again.",
+      setConfirmingFinalize(false);
+      setTpNotice(
+        `Official spread locked and saved on this device for Class ${selectedClassName}.`,
+      );
+      setOpenReportId(report.id);
+      loadReports();
+    } catch {
+      setReportError(
+        "We couldn’t save the finalized spread on this device. Please try again.",
       );
     } finally {
-      setSavingSession(false);
+      setFinalizing(false);
     }
+  }
+
+  function downloadReportCsv(report: FinalReportRow) {
+    const rows =
+      reportSort === "name"
+        ? [...report.rows].sort((a, b) =>
+            a.full_name.localeCompare(b.full_name),
+          )
+        : [...report.rows].sort(
+            (a, b) =>
+              a.rank - b.rank || a.full_name.localeCompare(b.full_name),
+          );
+    const header = "Rank,Student Name,Homework,Quiz/Exam,Total,TP";
+    const lines = rows.map((row) =>
+      [
+        row.rank,
+        `"${row.full_name.replace(/"/g, '""')}"`,
+        row.homework,
+        row.assessment,
+        row.total,
+        row.tp === null ? "" : `TP${row.tp}`,
+      ].join(","),
+    );
+    const csv = [header, ...lines].join("\n");
+    const blob = new Blob([`\uFEFF${csv}`], {
+      type: "text/csv;charset=utf-8",
+    });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `${report.class_name}-final-spread-${report.snapshot_date}${
+      reportSort === "name" ? "-by-name" : "-by-rank"
+    }.csv`;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
   }
 
   const rankBoard = useMemo(() => {
     const board: { rank: number; entries: RankEntry[] }[] = [];
-    let currentRank = 0;
     let previousScore: number | null = null;
     for (const entry of rankEntries) {
       if (entry.combined !== previousScore) {
-        currentRank = board.reduce(
-          (sum, group) => sum + group.entries.length,
-          0,
-        ) + 1;
-        board.push({ rank: currentRank, entries: [entry] });
+        const rank =
+          board.reduce((sum, group) => sum + group.entries.length, 0) + 1;
+        board.push({ rank, entries: [entry] });
         previousScore = entry.combined;
       } else {
         board[board.length - 1].entries.push(entry);
@@ -517,9 +710,6 @@ export default function RankingClient() {
     );
   }
 
-  const tabBase =
-    "inline-flex min-h-11 flex-1 items-center justify-center gap-2 rounded-xl px-4 text-sm font-semibold transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-teal-600/40 sm:flex-none sm:px-6";
-
   return (
     <main className="mx-auto w-full max-w-[1440px] flex-1 px-4 pb-24 pt-6 sm:px-6 lg:px-8 lg:pb-10">
       <div className="mb-6 flex items-center gap-3">
@@ -531,44 +721,9 @@ export default function RankingClient() {
             Rank &amp; TP
           </h1>
           <p className="text-sm text-stone-500">
-            Combined student rankings and Taksonomi Preston (TP) logging.
+            Combined student rankings with inline TP logging.
           </p>
         </div>
-      </div>
-
-      <div
-        role="tablist"
-        aria-label="Ranking sections"
-        className="mb-6 flex w-full gap-1 rounded-2xl border border-stone-200 bg-white p-1.5 shadow-sm sm:w-auto"
-      >
-        <button
-          type="button"
-          role="tab"
-          aria-selected={activeTab === "ranking"}
-          onClick={() => setActiveTab("ranking")}
-          className={`${tabBase} ${
-            activeTab === "ranking"
-              ? "bg-teal-700 text-white shadow-sm"
-              : "text-stone-600 hover:bg-stone-100"
-          }`}
-        >
-          <Trophy className="h-4 w-4" aria-hidden="true" />
-          Student Rank List
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={activeTab === "tp"}
-          onClick={() => setActiveTab("tp")}
-          className={`${tabBase} ${
-            activeTab === "tp"
-              ? "bg-teal-700 text-white shadow-sm"
-              : "text-stone-600 hover:bg-stone-100"
-          }`}
-        >
-          <ClipboardList className="h-4 w-4" aria-hidden="true" />
-          TP Log
-        </button>
       </div>
 
       {fetchError && (
@@ -611,10 +766,18 @@ export default function RankingClient() {
           <Select
             label="Class"
             value={classId}
-            onChange={setClassId}
-            disabled={!formId}
-            placeholder="All classes"
-            options={(selectedForm?.classes ?? []).map((item) => ({
+            onChange={(value) => {
+              setClassId(value);
+              if (value) {
+                const picked = allClasses.find((item) => item.id === value);
+                if (picked) {
+                  if (picked.subjectId !== subjectId) setSubjectId(picked.subjectId);
+                  setFormId(picked.formId);
+                }
+              }
+            }}
+            placeholder="All My Classes"
+            options={allClasses.map((item) => ({
               value: item.id,
               label: item.name,
             }))}
@@ -622,262 +785,205 @@ export default function RankingClient() {
         </div>
         <p className="mt-3 text-xs font-medium text-stone-500">
           Scope:{" "}
-          {scopedClasses.length === 0
-            ? "no classes match this filter"
-            : scopedClasses.length === 1
-              ? `${scopedClasses[0].name} (${scopedClasses.length} class)`
-              : `${scopedClasses.length} classes`}
+          {classId
+            ? `Class ${selectedClassName} only`
+            : scopedClasses.length === 0
+              ? "no classes match this filter"
+              : scopedClasses.length === 1
+                ? `${scopedClasses[0].name} (${scopedClasses.length} class)`
+                : `All My Classes (${scopedClasses.length} classes)`}
         </p>
       </PlannerCard>
 
-      {activeTab === "ranking" ? (
-        <section aria-label="Student rank list">
-          {rankError && (
-            <div className="mb-4 flex items-center gap-2 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">
-              <AlertCircle className="h-4 w-4 shrink-0" aria-hidden="true" />
-              {rankError}
-            </div>
-          )}
-
-          {rankingLoading ? (
-            <div className="flex justify-center py-16">
-              <LoaderCircle className="h-6 w-6 animate-spin text-teal-700" />
-            </div>
-          ) : rankEntries.length === 0 ? (
-            <PlannerCard className="p-8 text-center text-sm text-stone-500">
-              No students found for this filter. Adjust the subject, form, or
-              class filter above.
-            </PlannerCard>
-          ) : (
-            <PlannerCard className="overflow-hidden">
-              <div className="border-b border-stone-200 px-4 py-3 sm:px-5">
-                <h2 className="text-sm font-bold text-stone-900">
-                  Combined score = homework marks + assessment marks
-                </h2>
-              </div>
-              <ol className="divide-y divide-stone-100">
-                {rankBoard.map((group) =>
-                  group.entries.map((entry, index) => (
-                    <li
-                      key={entry.student.id}
-                      className="flex flex-wrap items-center gap-3 px-4 py-3 sm:px-5"
-                    >
-                      <span
-                        className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-sm font-bold ${
-                          group.rank === 1
-                            ? "bg-amber-100 text-amber-700"
-                            : group.rank === 2
-                              ? "bg-stone-200 text-stone-700"
-                              : group.rank === 3
-                                ? "bg-orange-100 text-orange-700"
-                                : "bg-stone-100 text-stone-500"
-                        }`}
-                      >
-                        {group.rank}
-                        {group.entries.length > 1 && index === 0
-                          ? "="
-                          : group.entries.length > 1
-                            ? "="
-                            : ""}
-                      </span>
-                      <span className="min-w-0 flex-1 truncate text-sm font-semibold text-stone-800">
-                        {entry.student.full_name}
-                      </span>
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <Badge
-                          label="HW"
-                          value={entry.homeworkTotal}
-                          tone="homework"
-                        />
-                        <Badge
-                          label="Quiz/Exam"
-                          value={entry.assessmentTotal}
-                          tone="assessment"
-                        />
-                        <Badge
-                          label="Total"
-                          value={entry.combined}
-                          tone="combined"
-                        />
-                      </div>
-                    </li>
-                  )),
-                )}
-              </ol>
-            </PlannerCard>
-          )}
-        </section>
-      ) : (
-        <section aria-label="TP log">
-          <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
-            <h2 className="text-base font-bold text-stone-800">
-              TP Sessions ({sessions.length})
-            </h2>
-            <button
-              type="button"
-              onClick={() => setShowSessionForm((current) => !current)}
-              className="inline-flex min-h-11 items-center gap-2 rounded-xl bg-teal-700 px-4 text-sm font-semibold text-white shadow-sm transition-colors hover:bg-teal-800 focus:outline-none focus-visible:ring-2 focus-visible:ring-teal-600/40"
-            >
-              <Plus className="h-4 w-4" aria-hidden="true" />
-              New TP session
-            </button>
+      <section aria-label="Student rank list">
+        {rankError && (
+          <div className="mb-4 flex items-center gap-2 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">
+            <AlertCircle className="h-4 w-4 shrink-0" aria-hidden="true" />
+            {rankError}
           </div>
+        )}
 
-          {showSessionForm && (
-            <PlannerCard className="mb-6 p-4 sm:p-5">
-              <form onSubmit={handleCreateSession} className="space-y-4">
-                <div className="grid gap-4 sm:grid-cols-2">
-                  <label className="flex flex-col gap-1.5">
-                    <span className="text-xs font-semibold uppercase tracking-wide text-stone-500">
-                      Log date
-                    </span>
-                    <input
-                      type="date"
-                      value={logDate}
-                      onChange={(event) => setLogDate(event.target.value)}
-                      className="min-h-11 rounded-xl border border-stone-300 bg-white px-3 text-sm text-stone-800 shadow-sm focus:border-teal-600 focus:outline-none focus-visible:ring-2 focus-visible:ring-teal-600/30"
-                    />
-                  </label>
-                  <label className="flex flex-col gap-1.5">
-                    <span className="text-xs font-semibold uppercase tracking-wide text-stone-500">
-                      TP criteria
-                    </span>
-                    <input
-                      type="text"
-                      value={tpCriteria}
-                      onChange={(event) => setTpCriteria(event.target.value)}
-                      placeholder='e.g. "TP1 - TP6" or "TP3 — Applying"'
-                      className="min-h-11 rounded-xl border border-stone-300 bg-white px-3 text-sm text-stone-800 shadow-sm focus:border-teal-600 focus:outline-none focus-visible:ring-2 focus-visible:ring-teal-600/30"
-                    />
-                  </label>
-                </div>
+        <PlannerCard className="mb-6">
+          <button
+            type="button"
+            onClick={() => setRangesOpen((current) => !current)}
+            aria-expanded={rangesOpen}
+            className="flex w-full items-center justify-between gap-3 rounded-t-2xl px-4 py-3.5 text-left transition-colors hover:bg-stone-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-teal-600/40 sm:px-5"
+          >
+            <span className="inline-flex items-center gap-2 text-sm font-bold text-stone-900">
+              <Wand2 className="h-4 w-4 text-teal-700" aria-hidden="true" />
+              Auto-Assign TP by Score Range
+            </span>
+            {rangesOpen ? (
+              <ChevronUp className="h-4 w-4 shrink-0 text-stone-500" aria-hidden="true" />
+            ) : (
+              <ChevronDown className="h-4 w-4 shrink-0 text-stone-500" aria-hidden="true" />
+            )}
+          </button>
 
-                {sessionError && (
-                  <p className="flex items-center gap-2 text-sm text-red-700">
-                    <AlertCircle className="h-4 w-4 shrink-0" aria-hidden="true" />
-                    {sessionError}
-                  </p>
-                )}
-
-                <div className="flex justify-end">
-                  <button
-                    type="submit"
-                    disabled={savingSession}
-                    className="inline-flex min-h-11 items-center gap-2 rounded-xl bg-teal-700 px-5 text-sm font-semibold text-white shadow-sm transition-colors hover:bg-teal-800 disabled:opacity-60 focus:outline-none focus-visible:ring-2 focus-visible:ring-teal-600/40"
+          {rangesOpen && (
+            <div className="border-t border-stone-200 px-4 pb-4 pt-4 sm:px-5">
+              <p className="mb-3 text-xs font-medium text-stone-500">
+                Edit the min/max thresholds, then apply to assign each
+                displayed student a TP based on their combined Total score.
+              </p>
+              <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-6">
+                {tpRanges.map((range, index) => (
+                  <div
+                    key={range.tp}
+                    className="rounded-xl border border-stone-200 bg-stone-50 p-2.5"
                   >
-                    {savingSession && (
-                      <LoaderCircle
-                        className="h-4 w-4 animate-spin"
-                        aria-hidden="true"
+                    <span className="mb-1.5 block text-xs font-bold text-teal-800">
+                      TP{range.tp}
+                    </span>
+                    <div className="flex items-center gap-1.5">
+                      <input
+                        type="number"
+                        inputMode="numeric"
+                        min="0"
+                        value={range.min}
+                        aria-label={`TP${range.tp} minimum score`}
+                        onChange={(event) =>
+                          setTpRanges((current) =>
+                            current.map((item, i) =>
+                              i === index
+                                ? { ...item, min: Number(event.target.value) }
+                                : item,
+                            ),
+                          )
+                        }
+                        className="h-9 w-full min-w-0 rounded-lg border border-stone-300 bg-white px-2 text-center text-sm font-semibold text-stone-800 focus:border-teal-600 focus:outline-none focus-visible:ring-2 focus-visible:ring-teal-600/30"
                       />
-                    )}
-                    {savingSession ? "Creating…" : "Create TP session"}
-                  </button>
-                </div>
-              </form>
-            </PlannerCard>
-          )}
-
-          {tpError && (
-            <div className="mb-4 flex items-center gap-2 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">
-              <AlertCircle className="h-4 w-4 shrink-0" aria-hidden="true" />
-              {tpError}
-            </div>
-          )}
-
-          {sessions.length === 0 && !showSessionForm ? (
-            <PlannerCard className="p-8 text-center text-sm text-stone-500">
-              No TP sessions yet for this filter. Create a session to start
-              logging TP values.
-            </PlannerCard>
-          ) : (
-            <div className="mb-6 grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-              {sessions.map((session) => {
-                const active = session.id === selectedSessionId;
-                const className =
-                  scopedClasses.find((item) => item.id === session.class_id)
-                    ?.name ?? "Class";
-                return (
-                  <PlannerCard
-                    key={session.id}
-                    className={`p-4 transition-shadow ${
-                      active ? "ring-2 ring-teal-600" : "hover:shadow-md"
-                    }`}
-                  >
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setSelectedSessionId(active ? "" : session.id)
-                      }
-                      className="flex w-full flex-col gap-1.5 rounded-xl text-left focus:outline-none focus-visible:ring-2 focus-visible:ring-teal-600/40"
-                    >
-                      <span className="text-sm font-bold text-stone-900">
-                        {session.log_date}
-                      </span>
-                      <span className="text-xs font-medium text-teal-800">
-                        {session.tp_criteria}
-                      </span>
-                      <span className="text-xs text-stone-500">{className}</span>
-                    </button>
-                  </PlannerCard>
-                );
-              })}
-            </div>
-          )}
-
-          {selectedSession && (
-            <PlannerCard className="overflow-hidden">
-              <div className="border-b border-stone-200 px-4 py-3 sm:px-5">
-                <h3 className="text-sm font-bold text-stone-900">
-                  {selectedSession.log_date} — {selectedSession.tp_criteria}
-                </h3>
-                <p className="text-xs text-stone-500">
-                  Tap a TP pill for each student. Saves automatically.
-                </p>
+                      <span className="shrink-0 text-xs text-stone-400">–</span>
+                      <input
+                        type="number"
+                        inputMode="numeric"
+                        min="0"
+                        value={range.max}
+                        aria-label={`TP${range.tp} maximum score`}
+                        onChange={(event) =>
+                          setTpRanges((current) =>
+                            current.map((item, i) =>
+                              i === index
+                                ? { ...item, max: Number(event.target.value) }
+                                : item,
+                            ),
+                          )
+                        }
+                        className="h-9 w-full min-w-0 rounded-lg border border-stone-300 bg-white px-2 text-center text-sm font-semibold text-stone-800 focus:border-teal-600 focus:outline-none focus-visible:ring-2 focus-visible:ring-teal-600/30"
+                      />
+                    </div>
+                  </div>
+                ))}
               </div>
+              <div className="mt-3 flex justify-end">
+                <button
+                  type="button"
+                  onClick={applyTpRanges}
+                  disabled={applyingRanges}
+                  className="inline-flex min-h-11 items-center gap-2 rounded-xl bg-teal-700 px-5 text-sm font-semibold text-white shadow-sm transition-colors hover:bg-teal-800 disabled:opacity-60 focus:outline-none focus-visible:ring-2 focus-visible:ring-teal-600/40"
+                >
+                  {applyingRanges && (
+                    <LoaderCircle
+                      className="h-4 w-4 animate-spin"
+                      aria-hidden="true"
+                    />
+                  )}
+                  {applyingRanges ? "Applying…" : "Apply TP Ranges"}
+                </button>
+              </div>
+            </div>
+          )}
+        </PlannerCard>
 
-              {tpLoading ? (
-                <div className="flex justify-center py-12">
-                  <LoaderCircle className="h-6 w-6 animate-spin text-teal-700" />
-                </div>
-              ) : sessionStudents.length === 0 ? (
-                <p className="p-6 text-center text-sm text-stone-500">
-                  No students in this class yet. Add students from the My
-                  Classes page first.
-                </p>
-              ) : (
-                <ul className="divide-y divide-stone-100">
-                  {sessionStudents.map((student, index) => (
-                    <li
-                      key={student.id}
-                      className="flex flex-wrap items-center gap-3 px-4 py-3 sm:px-5"
+        {tpNotice && (
+          <p className="mb-4 flex items-center gap-2 rounded-xl border border-teal-200 bg-teal-50 px-4 py-2.5 text-sm font-medium text-teal-800">
+            <Trophy className="h-4 w-4 shrink-0" aria-hidden="true" />
+            {tpNotice}
+          </p>
+        )}
+        {tpError && (
+          <div className="mb-4 flex items-center gap-2 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">
+            <AlertCircle className="h-4 w-4 shrink-0" aria-hidden="true" />
+            {tpError}
+          </div>
+        )}
+
+        {rankingLoading ? (
+          <div className="flex justify-center py-16">
+            <LoaderCircle className="h-6 w-6 animate-spin text-teal-700" />
+          </div>
+        ) : rankEntries.length === 0 ? (
+          <PlannerCard className="p-8 text-center text-sm text-stone-500">
+            No students found for this filter. Adjust the subject, form, or
+            class filter above.
+          </PlannerCard>
+        ) : (
+          <PlannerCard className="overflow-hidden">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-stone-200 px-4 py-3 sm:px-5">
+              <h2 className="text-sm font-bold text-stone-900">
+                Combined score = homework marks + assessment marks
+              </h2>
+              <span className="rounded-full bg-teal-50 px-3 py-1 text-xs font-semibold text-teal-800">
+                Ranking:{" "}
+                {classId ? `Class ${selectedClassName}` : "All My Classes"}
+              </span>
+            </div>
+            <ol className="divide-y divide-stone-100">
+              {rankBoard.map((group) =>
+                group.entries.map((entry) => (
+                  <li
+                    key={entry.student.id}
+                    className="flex flex-wrap items-center gap-x-3 gap-y-2 px-4 py-3 sm:px-5"
+                  >
+                    <span
+                      className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-sm font-bold ${
+                        group.rank === 1
+                          ? "bg-amber-100 text-amber-700"
+                          : group.rank === 2
+                            ? "bg-stone-200 text-stone-700"
+                            : group.rank === 3
+                              ? "bg-orange-100 text-orange-700"
+                              : "bg-stone-100 text-stone-500"
+                      }`}
                     >
-                      <span className="w-6 shrink-0 text-xs font-semibold text-stone-400">
-                        {index + 1}
-                      </span>
-                      <span className="min-w-0 flex-1 truncate text-sm font-medium text-stone-800">
-                        {student.full_name}
-                      </span>
+                      {group.rank}
+                      {group.entries.length > 1 ? "=" : ""}
+                    </span>
+                    <span className="min-w-0 flex-1 truncate text-sm font-semibold text-stone-800">
+                      {entry.student.full_name}
+                    </span>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <Badge
+                        label="HW"
+                        value={entry.homeworkTotal}
+                        tone="homework"
+                      />
+                      <Badge
+                        label="Quiz/Exam"
+                        value={entry.assessmentTotal}
+                        tone="assessment"
+                      />
+                      <Badge
+                        label="Total"
+                        value={entry.combined}
+                        tone="combined"
+                      />
                       <div
                         role="group"
-                        aria-label={`TP value for ${student.full_name}`}
-                        className="flex gap-1"
+                        aria-label={`TP value for ${entry.student.full_name}`}
+                        className="ml-1 flex gap-1"
                       >
                         {TP_VALUES.map((value) => {
-                          const active = tpRecords[student.id] === value;
+                          const active = tpValues[entry.student.id] === value;
                           return (
                             <button
                               key={value}
                               type="button"
-                              onClick={() =>
-                                saveTpValue(
-                                  student.id,
-                                  active ? null : value,
-                                )
-                              }
+                              onClick={() => saveTpValue(entry, value)}
                               aria-pressed={active}
-                              aria-label={`TP${value} for ${student.full_name}`}
-                              className={`h-11 w-11 rounded-full text-sm font-bold transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-teal-600/40 ${
+                              aria-label={`TP${value} for ${entry.student.full_name}`}
+                              className={`h-8 min-w-8 rounded-full px-1.5 text-xs font-bold transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-teal-600/40 ${
                                 active
                                   ? "bg-teal-700 text-white shadow-sm"
                                   : "bg-stone-100 text-stone-600 hover:bg-teal-50 hover:text-teal-800"
@@ -888,10 +994,233 @@ export default function RankingClient() {
                           );
                         })}
                       </div>
-                    </li>
-                  ))}
-                </ul>
+                      {tpSavingStudentId === entry.student.id && (
+                        <LoaderCircle
+                          className="h-3.5 w-3.5 shrink-0 animate-spin text-teal-700"
+                          aria-hidden="true"
+                        />
+                      )}
+                    </div>
+                  </li>
+                )),
               )}
+            </ol>
+          </PlannerCard>
+        )}
+      </section>
+
+      {classId && (
+        <section aria-label="Finalize and saved spreads" className="mt-6">
+          <PlannerCard className="p-4 sm:p-5">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h2 className="text-base font-bold text-stone-900">
+                  Finalize &amp; Lock Official Spread
+                </h2>
+                <p className="text-sm text-stone-500">
+                  Save an immutable, read-only copy of the current Class{" "}
+                  {selectedClassName} standings (ranks, scores, and TP levels).
+                  Stored on this device only.
+                </p>
+              </div>
+              {confirmingFinalize ? (
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-sm font-medium text-stone-700">
+                    Lock this spread now?
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setConfirmingFinalize(false)}
+                    disabled={finalizing}
+                    className="inline-flex min-h-11 items-center rounded-xl bg-stone-100 px-4 text-sm font-semibold text-stone-600 transition-colors hover:bg-stone-200 disabled:opacity-60 focus:outline-none focus-visible:ring-2 focus-visible:ring-stone-400"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleFinalize}
+                    disabled={finalizing}
+                    className="inline-flex min-h-11 items-center gap-2 rounded-xl bg-teal-700 px-4 text-sm font-semibold text-white shadow-sm transition-colors hover:bg-teal-800 disabled:opacity-60 focus:outline-none focus-visible:ring-2 focus-visible:ring-teal-600/40"
+                  >
+                    {finalizing && (
+                      <LoaderCircle
+                        className="h-4 w-4 animate-spin"
+                        aria-hidden="true"
+                      />
+                    )}
+                    {finalizing ? "Locking…" : "Yes, lock it"}
+                  </button>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setConfirmingFinalize(true)}
+                  disabled={rankEntries.length === 0}
+                  className="inline-flex min-h-11 items-center gap-2 rounded-xl bg-teal-700 px-4 text-sm font-semibold text-white shadow-sm transition-colors hover:bg-teal-800 disabled:opacity-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-teal-600/40"
+                >
+                  <Lock className="h-4 w-4" aria-hidden="true" />
+                  Finalize &amp; Lock Official Spread
+                </button>
+              )}
+            </div>
+          </PlannerCard>
+
+          {reportError && (
+            <div className="mt-4 flex items-center gap-2 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">
+              <AlertCircle className="h-4 w-4 shrink-0" aria-hidden="true" />
+              {reportError}
+            </div>
+          )}
+
+          <div className="mt-6">
+            <h3 className="mb-3 text-sm font-bold uppercase tracking-wide text-stone-500">
+              Saved Final Spreads
+            </h3>
+
+            {reports.length === 0 ? (
+              <PlannerCard className="p-6 text-center text-sm text-stone-500">
+                No finalized spreads saved for this class yet.
+              </PlannerCard>
+            ) : (
+              <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                {reports.map((report) => {
+                  const active = report.id === openReportId;
+                  return (
+                    <PlannerCard
+                      key={report.id}
+                      className={`p-4 transition-shadow ${
+                        active ? "ring-2 ring-teal-600" : "hover:shadow-md"
+                      }`}
+                    >
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setOpenReportId(active ? "" : report.id)
+                        }
+                        aria-expanded={active}
+                        className="flex w-full flex-col gap-1.5 rounded-xl text-left focus:outline-none focus-visible:ring-2 focus-visible:ring-teal-600/40"
+                      >
+                        <span className="inline-flex items-center gap-1.5 text-sm font-bold text-stone-900">
+                          <Lock className="h-3.5 w-3.5 text-teal-700" aria-hidden="true" />
+                          {report.snapshot_date}
+                        </span>
+                        <span className="text-xs font-medium text-teal-800">
+                          {report.subject_name ?? "—"}
+                          {report.form_name ? ` · ${report.form_name}` : ""}
+                          {` · ${report.class_name}`}
+                        </span>
+                        <span className="text-xs text-stone-500">
+                          {report.rows.length} student
+                          {report.rows.length === 1 ? "" : "s"} · locked{" "}
+                          {new Date(report.snapshot_at).toLocaleTimeString(
+                            [],
+                            { hour: "2-digit", minute: "2-digit" },
+                          )}
+                        </span>
+                        <span className="w-fit rounded-full bg-stone-100 px-2 py-0.5 text-[11px] font-semibold text-stone-500">
+                          Saved on this device
+                        </span>
+                      </button>
+                    </PlannerCard>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+
+          {openReport && (
+            <PlannerCard className="mt-4 overflow-hidden">
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-stone-200 px-4 py-3 sm:px-5">
+                <div>
+                  <h4 className="text-sm font-bold text-stone-900">
+                    Final Spread — Class {openReport.class_name}
+                  </h4>
+                  <p className="text-xs text-stone-500">
+                    {openReport.subject_name ?? "—"}
+                    {openReport.form_name ? ` · ${openReport.form_name}` : ""}{" "}
+                    · locked{" "}
+                    {new Date(openReport.snapshot_at).toLocaleString()}
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="inline-flex items-center gap-1 rounded-full bg-stone-100 px-3 py-1 text-xs font-semibold text-stone-600">
+                    <Lock className="h-3 w-3" aria-hidden="true" />
+                    Locked (Read-Only)
+                  </span>
+                  <span className="rounded-full bg-stone-100 px-3 py-1 text-xs font-semibold text-stone-500">
+                    Saved on this device
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setReportSort((current) =>
+                        current === "name" ? "rank" : "name",
+                      )
+                    }
+                    aria-label="Toggle spread sort order"
+                    className="inline-flex min-h-9 items-center rounded-lg bg-stone-100 px-3 text-xs font-semibold text-stone-600 transition-colors hover:bg-stone-200 focus:outline-none focus-visible:ring-2 focus-visible:ring-stone-400"
+                  >
+                    Sort:{" "}
+                    {reportSort === "name"
+                      ? "Name (A–Z)"
+                      : "Rank (1–N)"}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => downloadReportCsv(openReport)}
+                    className="inline-flex min-h-9 items-center gap-1.5 rounded-lg bg-teal-700 px-3 text-xs font-semibold text-white shadow-sm transition-colors hover:bg-teal-800 focus:outline-none focus-visible:ring-2 focus-visible:ring-teal-600/40"
+                  >
+                    <Download className="h-3.5 w-3.5" aria-hidden="true" />
+                    Download CSV
+                  </button>
+                </div>
+              </div>
+
+              <div className="overflow-x-auto">
+                <table className="w-full min-w-[560px] border-collapse text-sm">
+                  <thead>
+                    <tr className="border-b border-stone-200 bg-stone-50 text-left text-xs font-semibold uppercase tracking-wide text-stone-500">
+                      <th className="px-4 py-2.5 sm:px-5">Rank</th>
+                      <th className="px-4 py-2.5 sm:px-5">Student Name</th>
+                      <th className="px-4 py-2.5 sm:px-5">Homework</th>
+                      <th className="px-4 py-2.5 sm:px-5">Quiz/Exam</th>
+                      <th className="px-4 py-2.5 sm:px-5">Total</th>
+                      <th className="px-4 py-2.5 sm:px-5">TP</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-stone-100">
+                    {sortedReportRows.map((row, index) => (
+                      <tr
+                        key={`${row.full_name}-${index}`}
+                        className="text-stone-800"
+                      >
+                        <td className="px-4 py-2.5 font-bold sm:px-5">
+                          {row.rank}
+                        </td>
+                        <td className="px-4 py-2.5 font-medium sm:px-5">
+                          {row.full_name}
+                        </td>
+                        <td className="px-4 py-2.5 sm:px-5">{row.homework}</td>
+                        <td className="px-4 py-2.5 sm:px-5">
+                          {row.assessment}
+                        </td>
+                        <td className="px-4 py-2.5 font-semibold sm:px-5">
+                          {row.total}
+                        </td>
+                        <td className="px-4 py-2.5 sm:px-5">
+                          {row.tp === null ? (
+                            <span className="text-stone-400">—</span>
+                          ) : (
+                            <span className="rounded-full bg-teal-50 px-2 py-0.5 text-xs font-bold text-teal-800">
+                              TP{row.tp}
+                            </span>
+                          )}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
             </PlannerCard>
           )}
         </section>

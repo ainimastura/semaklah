@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { useRouter } from "next/navigation";
 import {
     CalendarCheck2,
     CheckCheck,
@@ -60,6 +61,7 @@ function getCurrentTimeString() {
 
 export default function AttendancePage() {
     const supabase = useMemo(() => createClient(), []);
+    const router = useRouter();
 
     // Hierarchy selectors
     const [subjects, setSubjects] = useState<Subject[]>([]);
@@ -91,14 +93,25 @@ export default function AttendancePage() {
     const [loadingClassData, setLoadingClassData] = useState(false);
     const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
-    // 1. Load Subjects on mount
+    // 1. Authenticate, then load only the signed-in teacher's subjects
     useEffect(() => {
         let active = true;
         async function loadSubjects() {
             setLoadingInitial(true);
+            const {
+                data: { user },
+            } = await supabase.auth.getUser();
+
+            if (!active) return;
+            if (!user) {
+                router.replace("/login");
+                return;
+            }
+
             const { data, error } = await supabase
                 .from("subjects")
                 .select("id, name")
+                .eq("teacher_id", user.id)
                 .order("name");
 
             if (!active) return;
@@ -117,7 +130,7 @@ export default function AttendancePage() {
         return () => {
             active = false;
         };
-    }, [supabase]);
+    }, [router, supabase]);
 
     // 2. Load Forms when Subject changes
     useEffect(() => {
