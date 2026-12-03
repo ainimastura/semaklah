@@ -137,7 +137,7 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
           </aside>
         )}
 
-        <main className="flex min-w-0 flex-1 flex-col pb-20 lg:pb-0">
+        <main className="flex min-w-0 flex-1 flex-col px-4 pb-20 sm:px-6 lg:px-8 lg:pb-0">
           {children}
           {showNavigation && (
             <nav
