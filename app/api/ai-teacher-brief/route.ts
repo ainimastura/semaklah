@@ -87,6 +87,19 @@ function isFiniteNumberOrNull(value: unknown): value is number | null {
   );
 }
 
+function toNumberOrNull(value: unknown): number | null {
+  if (value === null || value === undefined || value === "") return null;
+  if (typeof value === "number") return Number.isFinite(value) ? value : null;
+  if (typeof value === "string") {
+    const match = value.match(/-?\d+(\.\d+)?/);
+    if (match) {
+      const parsed = Number(match[0]);
+      return Number.isFinite(parsed) ? parsed : null;
+    }
+  }
+  return null;
+}
+
 function isActiveHomework(value: unknown): value is ActiveHomework {
   return (
     isRecord(value) &&
@@ -98,14 +111,7 @@ function isActiveHomework(value: unknown): value is ActiveHomework {
 }
 
 function isFlaggedStudent(value: unknown): value is FlaggedStudent {
-  return (
-    isRecord(value) &&
-    isNonEmptyString(value.name) &&
-    isFiniteNumberOrNull(value.attendanceRate) &&
-    isFiniteNumberOrNull(value.missingHomeworks) &&
-    isFiniteNumberOrNull(value.quizAverage) &&
-    isFiniteNumberOrNull(value.latestTp)
-  );
+  return isRecord(value) && isNonEmptyString(value.name);
 }
 
 function describe(value: number | null, suffix = ""): string {
@@ -201,15 +207,9 @@ export async function POST(request: Request) {
       { status: 400 },
     );
   }
-  if (
-    !Array.isArray(body.flaggedStudents) ||
-    !body.flaggedStudents.every(isFlaggedStudent)
-  ) {
+  if (!Array.isArray(body.flaggedStudents)) {
     return NextResponse.json(
-      {
-        error:
-          "flaggedStudents is required and must be an array of { name, attendanceRate, missingHomeworks, quizAverage, latestTp }.",
-      },
+      { error: "flaggedStudents must be an array." },
       { status: 400 },
     );
   }
@@ -226,6 +226,16 @@ export async function POST(request: Request) {
     );
   }
 
+  const normalizedFlaggedStudents: FlaggedStudent[] = body.flaggedStudents
+    .filter(isFlaggedStudent)
+    .map((s) => ({
+      name: s.name.trim(),
+      attendanceRate: toNumberOrNull(s.attendanceRate),
+      missingHomeworks: toNumberOrNull(s.missingHomeworks),
+      quizAverage: toNumberOrNull(s.quizAverage),
+      latestTp: toNumberOrNull(s.latestTp),
+    }));
+
   const payload: BriefRequest = {
     mode: body.mode,
     language: isLanguage(body.language) ? body.language : "bm",
@@ -238,7 +248,7 @@ export async function POST(request: Request) {
     attendanceRate: body.attendanceRate,
     activeHomeworks: body.activeHomeworks,
     quizAverage: body.quizAverage,
-    flaggedStudents: body.flaggedStudents,
+    flaggedStudents: normalizedFlaggedStudents,
   };
 
   if (payload.mode === "intervensi" && payload.flaggedStudents.length === 0) {
